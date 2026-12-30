@@ -1,0 +1,293 @@
+{
+  "line_starts" : "800 3194 5990 9138 12534 17178 19191 26644 30907 33209 36892 39585 45753 46999 52418 55914 59425 62622 67844 70202 71981 78764 85895 88118 93043 96666 100709 103054 109604 112384 114119 117798 125568 129921 133538 136710 143294 144271 146973 152403 154705 160388 161031 164669 170534 173372 174903 178044 183304 186299 193659 196682 198780 200477 204091 208535 210589 211243 217527 223755 231477 238285 240448 246344 248338 252286 258729 261210 262557 265227 271009 272601 280553 284172 287178 292750 299467 304188 307474 309799 313641 314845 320246 323550 327158 335299 342003 343811 345882 348542 353981 360584 364458 367983 369914 372421 377842 387167 389488 391939 395269 399568 407777 409621 411498 414101 417952 422220 423592 427051 432149 434234 435758 439779 444248 448958 452042 458570 459822 468645 472528 478716 480789 486767 492983 499229 502209 508360 512017 518381 520441 526306 527922 530387 537315 539761 544769 550399 557735 559521 564347 569230 572734 574000 580951 584865 589861 594751 596738 603348 605280 610877 612758 615910 620118 621174 622543 623356 626911 627831 628685",
+  "notes" : {
+    "actions" : [
+      {
+        "at" : 435000,
+        "done" : false,
+        "owner" : "You",
+        "text" : "Send Orla the new quote tomorrow, with the discount and the Canal Street promise."
+      },
+      {
+        "at" : 367000,
+        "done" : false,
+        "owner" : "You",
+        "text" : "Get Meera the single sign-on test version by Monday the 21st."
+      },
+      {
+        "at" : 603000,
+        "done" : false,
+        "owner" : "Dana Whitlow",
+        "text" : "Ship the double-counting fix to Harbor Road on Friday the 18th."
+      },
+      {
+        "at" : 605000,
+        "done" : false,
+        "owner" : "Meera Vasanth",
+        "text" : "Test single sign-on by January 6."
+      },
+      {
+        "at" : 574000,
+        "done" : false,
+        "owner" : "Meera Vasanth",
+        "text" : "Test Canal Street wireless in the first week of January."
+      },
+      {
+        "at" : 610000,
+        "done" : false,
+        "owner" : "Orla Penhallow",
+        "text" : "Talk to finance about paying up front."
+      }
+    ],
+    "chapters" : [
+      {
+        "at" : 0,
+        "points" : [
+          {
+            "at" : 12000,
+            "label" : "",
+            "text" : "You set the agenda: pilot progress, the double counting, and pricing and dates."
+          },
+          {
+            "at" : 26000,
+            "label" : "",
+            "text" : "Orla asked to leave with real dates."
+          }
+        ],
+        "title" : "Opening and agenda"
+      },
+      {
+        "at" : 36000,
+        "points" : [
+          {
+            "at" : 46000,
+            "label" : "",
+            "text" : "Orla reported 38 of 42 scanners in daily use; the freezer crew couldn't press buttons with gloves."
+          },
+          {
+            "at" : 52000,
+            "label" : "",
+            "text" : "Dana turned on large button mode for those four."
+          },
+          {
+            "at" : 70000,
+            "label" : "",
+            "text" : "Orla reported the faster, more accurate count."
+          },
+          {
+            "at" : 88000,
+            "label" : "",
+            "text" : "Meera noted only three support tickets."
+          }
+        ],
+        "title" : "Pilot results"
+      },
+      {
+        "at" : 93000,
+        "points" : [
+          {
+            "at" : 100000,
+            "label" : "",
+            "text" : "Orla described 122 pallets of yogurt versus 61, the missed order and two stores short on Saturday."
+          },
+          {
+            "at" : 144000,
+            "label" : "",
+            "text" : "Meera traced it to the access point updating on Thursday nights; she moved updates to Sunday mornings."
+          },
+          {
+            "at" : 161000,
+            "label" : "",
+            "text" : "Dana said it was your side's bug, set off by the dropped connection; the fix ships the 18th."
+          }
+        ],
+        "title" : "Thursday double counting"
+      },
+      {
+        "at" : 204000,
+        "points" : [
+          {
+            "at" : 248000,
+            "label" : "",
+            "text" : "Dana demonstrated the duplicate handling and the Merge all button."
+          },
+          {
+            "at" : 262000,
+            "label" : "",
+            "text" : "Meera asked about battery loss; scans are saved on the scanner."
+          }
+        ],
+        "title" : "Fix demo"
+      },
+      {
+        "at" : 309000,
+        "points" : [
+          {
+            "at" : 314000,
+            "label" : "",
+            "text" : "Meera said shared shift codes block approving a second building without single sign-on."
+          },
+          {
+            "at" : 343000,
+            "label" : "",
+            "text" : "Dana showed the activity log, kept 90 days by default; Meera's auditors want 12 months."
+          },
+          {
+            "at" : 360000,
+            "label" : "",
+            "text" : "You agreed a test version by Monday the 21st."
+          }
+        ],
+        "title" : "Sign-in and audit log"
+      },
+      {
+        "at" : 372000,
+        "points" : [
+          {
+            "at" : 372000,
+            "label" : "",
+            "text" : "You presented $18 per device, 140 devices, including scanner replacement."
+          },
+          {
+            "at" : 411000,
+            "label" : "",
+            "text" : "Orla's budget is $28,000 all-in; you offered 10% off for prepaying, $27,216 with training."
+          }
+        ],
+        "title" : "Pricing"
+      },
+      {
+        "at" : 448000,
+        "points" : [
+          {
+            "at" : 459000,
+            "label" : "",
+            "text" : "Orla wanted both buildings live January 11 because the old contract ends January 31 and extra months cost $4,000."
+          },
+          {
+            "at" : 502000,
+            "label" : "",
+            "text" : "You and Dana worried about two at once; you proposed the staggered plan, which Orla accepted."
+          }
+        ],
+        "title" : "Go-live dates"
+      },
+      {
+        "at" : 537000,
+        "points" : [
+          {
+            "at" : 559000,
+            "label" : "",
+            "text" : "Go/no-go criteria: any double counting after Friday, or single sign-on not approved; Dana added Mill Lane shift lead training, scheduled for the 8th."
+          },
+          {
+            "at" : 584000,
+            "label" : "",
+            "text" : "Orla flagged holiday staffing from the 24th to the 3rd; you promised no changes from your side."
+          },
+          {
+            "at" : 603000,
+            "label" : "",
+            "text" : "Everyone confirmed their next steps."
+          }
+        ],
+        "title" : "Plan and next steps"
+      }
+    ],
+    "sections" : [
+      {
+        "points" : [
+          {
+            "at" : 36000,
+            "label" : "Pilot results",
+            "text" : "38 of 42 scanners are used daily at Harbor Road; full stock count fell from six hours to 2h10 and accuracy rose from 94.6% to 98.9%."
+          },
+          {
+            "at" : 136000,
+            "label" : "Double counting cause",
+            "text" : "An 11-minute cold room wireless drop (9:41–9:52) hit during a scanner resend, so 61 yogurt pallets were counted twice (122) and the Friday order never went out."
+          },
+          {
+            "at" : 186000,
+            "label" : "Fix",
+            "text" : "Each scan carries its own number so duplicates are dropped; it ships to Harbor Road Friday the 18th."
+          },
+          {
+            "at" : 248000,
+            "label" : "Demo",
+            "text" : "With a cut connection, 14 pallets sent again added only 6 new ones, giving 14 rather than 22; \"Merge all\" restored the 61 pallets."
+          },
+          {
+            "at" : 369000,
+            "label" : "Single sign-on",
+            "text" : "Meera needs it before approving a second building; a test version goes to her Monday the 21st, with her yes/no due January 6."
+          },
+          {
+            "at" : 411000,
+            "label" : "Pricing",
+            "text" : "$18 per device per month for 140 devices is $2,520 a month, or $30,240 a year; prepaying a year gives 10% off, $27,216 including training, against Orla's $28,000 budget."
+          },
+          {
+            "at" : 530000,
+            "label" : "Go-live dates",
+            "text" : "Mill Lane goes live January 11 and Canal Street January 25, ahead of the old contract ending January 31."
+          },
+          {
+            "at" : 550000,
+            "label" : "Go/no-go",
+            "text" : "A call is set for Thursday, January 7."
+          }
+        ],
+        "title" : "Key points"
+      },
+      {
+        "points" : [
+          {
+            "at" : 530000,
+            "label" : "",
+            "text" : "Staggered rollout: Mill Lane on the 11th, Canal Street on the 25th, instead of both on the 11th."
+          },
+          {
+            "at" : 520000,
+            "label" : "",
+            "text" : "If Canal Street slips because of you, you pay the extra month of the old system, $4,000, written into the quote."
+          },
+          {
+            "at" : 307000,
+            "label" : "",
+            "text" : "Merge permissions stay managers only."
+          },
+          {
+            "at" : 348000,
+            "label" : "",
+            "text" : "Audit log retention can be set to 12 months at no extra cost."
+          }
+        ],
+        "title" : "Decisions"
+      },
+      {
+        "points" : [
+          {
+            "at" : 439000,
+            "label" : "",
+            "text" : "Whether Orla still gets the discount if finance won't pay up front."
+          },
+          {
+            "at" : 427000,
+            "label" : "",
+            "text" : "Whether finance will approve paying the full year at once."
+          },
+          {
+            "at" : 574000,
+            "label" : "",
+            "text" : "Whether Canal Street's weak wireless needs an extra access point."
+          }
+        ],
+        "title" : "Open questions"
+      }
+    ],
+    "summary" : "You met with Orla Penhallow, Dana Whitlow and Meera Vasanth to review the Harbor Road pilot, the double counting from last Thursday, and pricing and dates for the other two warehouses. The fix ships Friday, a revised quote with a 10% prepay discount was agreed in principle, and Mill Lane and Canal Street go live on January 11 and 25.",
+    "title" : "Harbor Road Pilot Review and Rollout Dates"
+  },
+  "written_by" : "Claude"
+}

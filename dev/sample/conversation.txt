@@ -1,0 +1,214 @@
+# The sample meeting, in the order it is spoken. Everyone and every company in it is made up.
+#
+#   Name: words              one spoken line, and one line of the transcript
+#   Name (0.9): words        the same, starting 0.9 s after the line before; (-0.4) talks over its end
+#   @screen Name picture     Name shares a picture; screens.swift draws them
+#   @screen off              back to everyone's tiles
+#   @highlight               the user marks the line above
+#   @note words              the user types a note
+#
+# After changing words, run `make.sh OUT_DIR --write-notes` so the notes match.
+
+title: Sample: Crateling rollout at Dunnamarsh Foods
+started: 2026-12-15T17:00:00Z
+
+# name | full name | speed | pitch | voices, best first; the last ones come with every Mac
+voice: You   |                | 0.48 | 1.00 | com.apple.voice.Aman, com.apple.voice.compact.en-GB.Daniel
+voice: Orla  | Orla Penhallow | 0.49 | 0.93 | com.apple.siri.natural.Maeve, com.apple.voice.super-compact.en-IE.Moira
+voice: Dana  | Dana Whitlow   | 0.51 | 1.00 | com.apple.siri.natural.en-US-G, com.apple.voice.super-compact.en-US.Samantha
+voice: Meera | Meera Vasanth  | 0.49 | 1.05 | com.apple.voice.Tara, com.apple.voice.super-compact.en-AU.Karen
+
+# Hellos
+You (0.8): Hey everyone. Can you hear me okay?
+Orla: Loud and clear. Morning.
+Dana: Morning, Orla. Hi, Meera.
+Meera (0.9): Hello. Sorry, I was just finding my headphones.
+You: No rush. Thanks for making the time, I know it's a busy month at Dunnamarsh.
+You: So here's what I'd like to cover.
+You: How the pilot is going at Harbor Road, the double counting from last Thursday, and then pricing and dates for the other two warehouses.
+Orla: Good. And I'd like to leave with dates, please. Real ones.
+You: Fair enough. We'll get there.
+
+# Status
+You (0.7): Orla, do you want to start? How's it going on the floor?
+Orla: Honestly, better than I expected.
+Orla: We gave out 42 scanners at Harbor Road, and 38 of them are in use every day.
+You: And the other four?
+Orla: The other four are in a drawer. The freezer crew can't press the buttons with their gloves on.
+Dana: Oh, that's fixable. There's a large button mode.
+Dana (0.9): And, there you go, I've just turned it on for those four.
+Orla: Oh. Lovely. That was quick.
+Orla: The big one for me is the count, though. A full stock count used to take us six hours.
+Orla: Last week's took two hours and ten minutes.
+You (-0.2): Wow. And is it accurate?
+Orla: It is. We were at 94.6% before. We're at 98.9% now.
+@highlight
+Orla: The night crew complained for about two days. On the third day somebody put all the old clipboards in the recycling.
+You: That's the best review we've had all year.
+Meera: And I've had only three support tickets, which for new software is, um, very quiet.
+You: That's great to hear. I'm writing that one down.
+
+# The problem
+You (0.9): Okay, so let's talk about what didn't go well. Thursday night.
+Orla: Yes. Thursday night.
+Orla: So I come in on Friday morning, and the system tells me we have 122 pallets of yogurt.
+Orla (0.6): We do not have 122 pallets of yogurt.
+Dana (-0.3): Sixty-one, right?
+Orla: Sixty-one. Every single one was counted twice.
+Orla: And because it looked like we had too much, the Friday order never went out. Two of our stores ran short on Saturday.
+You: Ouch. I'm sorry. That's a real problem, not a small one.
+You: Was it only the cold room, or did you see it anywhere else?
+Orla: Only the cold room. Everything else matched.
+Meera: I looked at the network logs. The wireless in the cold room dropped for 11 minutes, from 9:41 to 9:52.
+You: Do we know why?
+Meera: We do, and, well, that one's on me.
+Meera: The access point was installing its updates on Thursday nights, right in the middle of the late shift.
+Dana: Okay, that fits with what we found.
+Dana: When a scanner loses its connection, it keeps the scans and sends them again later. That's supposed to be safe.
+You (-0.25): Right.
+Dana: But this time the connection dropped halfway through sending.
+Dana: So our side had already saved the first copy, and then it took the second copy as new pallets.
+You: So it's our bug, and the update just set it off.
+Dana: Exactly.
+Orla: What I'm worried about is it happening again this Thursday.
+Meera: It won't be from the update. I've already moved that to Sunday mornings, when nobody is on shift.
+You: Perfect. And Dana, the fix on our side?
+Dana: It's written, and it's in testing now. Every scan carries its own number, so if the same one arrives twice, we keep one.
+Dana: It goes out to Harbor Road this Friday, the 18th.
+Orla: So, before Christmas.
+Dana (0.2): Before Christmas.
+Orla (0.7): Can I see it? I mean, actually see it working?
+Dana: I was hoping you'd ask. Let me share my screen.
+
+# The demo
+@screen Dana overview
+Dana (1.6): Okay. Can you all see that?
+Meera: Yes.
+Dana: So this is Harbor Road as of this morning. 38 scanners active, accuracy next to it.
+Dana: And this orange box says you have 61 scans to review. We'll come back to that.
+@screen Dana offline
+Dana (0.8): First, the failure. This is a test scanner. I scanned 14 pallets, and I cut the wireless while it was sending.
+Dana: On the left, the scanner says all 14 are still waiting. On the right, our side already has eight of them.
+You: So that's Thursday night, basically.
+Dana: That's Thursday night in miniature. With the old version, if I reconnect now, you end up with 22 pallets.
+Orla (-0.3): Right, okay.
+@screen Dana reconnect
+Dana (0.6): So now I turn the wireless back on.
+Dana (1.5): And, there. It sent all 14, it saw that eight were already here, and it only added the other six.
+Orla: Fourteen. Not 22.
+Dana (0.2): Fourteen.
+Meera: What if the battery dies while the scanner is offline?
+Dana: Good question. The scans are saved on the scanner itself, so they go out the next time it starts.
+Meera: Okay, good.
+@screen Dana duplicates
+Dana (0.8): Now, your yogurt. These are the 61 pairs from Thursday. Same pallet, same shelf, a few minutes apart.
+Orla: Please tell me I don't have to go through those one by one.
+Dana: No, no. You press Merge all.
+@screen Dana merged
+Dana (0.9): And you're back to 61 pallets. It keeps a record of what was merged, in case anyone asks.
+Dana: And because the number is right again, yogurt is back on tonight's order. You can see it there at the bottom.
+Orla: Oh, that's very nice. Can my shift leads do that, or only me?
+Dana: Right now it's managers only, but we can change that.
+Orla: No, let's keep it to managers.
+
+# Signing in
+Meera (0.6): Can I jump in on that? Because who can do what is my main blocker.
+You: Go ahead.
+Meera: At Harbor Road, people sign in with one shared code per shift. For a pilot, fine.
+Meera: But I can't approve a second building without single sign-on.
+You: Understood. Dana, can you show us where that is?
+@screen Dana access
+Dana (0.9): Sure. So this is the sign-in page in settings. Single sign-on is built, and two customers are testing it now.
+Dana: And below that is the activity log. Every merge, every change, with a name next to it.
+Meera: How long do you keep the log?
+Dana: 90 days by default.
+Meera: Hmm. Our auditors ask for 12 months.
+You: That's only a setting. You can make it 12 months yourself, and it costs nothing extra.
+Meera: Oh, good. Thank you. Then I need about two weeks to test single sign-on, and with the holidays, that's tight.
+You: What if I got you a test version by Monday, the 21st?
+Meera (0.7): Then I could give you a yes or no by the 6th of January.
+You: Done. You'll have it on Monday.
+@note Single sign-on is what Meera needs before a second building. Test version to her Monday the 21st.
+Dana: Okay, I'll stop sharing.
+@screen off
+
+# Pricing
+You (0.9): Thanks, Dana. Okay, pricing. Let me put the quote up.
+@screen You quote
+You (1.4): So it's $18 per device, per month. Across all three warehouses that's 140 devices, so $2,520 a month.
+Orla: Which is about 30,000 a year.
+You: $30,240, yes.
+Orla: Is that the scanners as well, or only the software?
+You: Both. And if a scanner breaks, we replace it. That's in the price.
+Orla: Okay, so here's my problem. My budget for this is $28,000, and I can't go back and ask for more in December.
+You: Is that including training?
+Orla: Including everything.
+You (0.8): Okay. Um, let me think out loud.
+You: If you pay for the year up front, I can give you a 10% discount.
+@screen You discount
+You (0.6): That brings it down to $27,216.
+Orla: With the training?
+You: With the training. Two half days at each new building.
+Orla (0.7): That works for me. I'd have to check that finance are happy to pay it all at once.
+You: Do you need anything from me for that?
+Orla: They'll want it in writing.
+You: Then I'll send you a new quote tomorrow, and you can take it to them.
+Orla: And if they say no to paying up front, do we still get the discount?
+You (0.8): I don't know yet. Let's see what they say first, and we can follow up from there.
+Orla: Fine. That's an honest answer.
+@screen off
+
+# The disagreement about dates
+Orla (0.9): Right. Dates. I want both buildings live on Monday, the 11th of January.
+You: Both on the same day?
+Orla (0.2): Both. Our contract for the old system ends on the 31st of January. After that, it's $4,000 for every extra month.
+You: I hear you. But I'd be uneasy about two buildings at once.
+Dana: Yeah, me too. That's 98 scanners and two crews who've never used it, and there's only one of me.
+Orla (-0.35): But Harbor Road took you a day.
+Dana: The setup took a day. The week after that was all questions, and I was on the floor the whole time.
+Orla (0.7): I don't love it. Every time somebody says one at a time, the second one slips into spring.
+You: That's fair. So let me ask it the other way around. What has to be true on the 31st of January?
+Orla: The old system is off. In all three.
+You: Okay. So what about Mill Lane on the 11th, and Canal Street two weeks later, on the 25th?
+You: That still leaves you almost a week before the contract ends.
+Meera: That's better for me, too. The wireless at Canal Street is the weakest of the three, and I haven't tested it yet.
+Orla: And if Canal Street slips?
+You: If it slips because of us, we'll pay for the extra month of the old system. The full $4,000.
+Orla: You'd put that in the quote?
+You: I'll put it in the quote.
+Orla (1.3): Okay. Okay, I can live with that. Mill Lane on the 11th, Canal Street on the 25th.
+@highlight
+You: Great. Thank you, Orla.
+
+# The plan and what could go wrong
+You (0.7): Let me pull up the plan, so we're all looking at the same thing.
+@screen You plan
+You (1.5): So the fix goes out on Friday. Meera has single sign-on from Monday until the 6th of January.
+You: And then the next step is a short go or no-go call on Thursday, the 7th of January. The invite is already in your calendars.
+Orla: What would make it a no-go?
+You: Two things. Any double counting at Harbor Road after Friday, or single sign-on not approved.
+Dana (-0.2): I'd add a third. The shift leads at Mill Lane need training before the 11th.
+Orla: That's arranged. It's on the schedule for the 8th.
+Dana: Oh, perfect.
+Meera: And I'll test the wireless at Canal Street in the first week of January, so there's time to add an access point if we need one.
+You: Good, yes. Is there any other risk we haven't talked about?
+Orla: Holidays, mostly. I've almost nobody in from the 24th to the 3rd.
+You: Then we'll keep those days quiet. No changes from our side at all.
+
+# Next steps
+@screen You next
+You (1.0): Okay, next steps, quickly.
+You: I'll send the new quote tomorrow, with the discount and the Canal Street promise, and I'll get Meera her test version by Monday.
+Dana: I ship the fix on Friday.
+Meera: I test single sign-on by the 6th of January, and then the wireless at Canal Street that same week.
+Orla: And I talk to finance.
+You: That's everything. We'll talk on the 7th.
+@screen off
+Orla (0.7): Grand. You know, I came into this call quite cross.
+You: And now?
+Orla (0.6): Now I'm only a little cross.
+Dana (-0.2): We'll take it.
+You (0.3): We'll take it. Thanks, everyone. Have a good week.
+Meera: Thank you. Bye.
+Orla (-0.2): Bye now.
+Dana (0.2): Bye!

@@ -93,6 +93,13 @@ Without headphones the microphone also hears the other side. `src/echo.blood` dr
 scripts/test.sh
 ```
 
+To see a whole meeting without recording one, make the sample: ten minutes of invented conversation with sound, video, a transcript and notes.
+
+```sh
+dev/sample/make.sh /tmp/minutes-sample
+MINUTES_HOME=/tmp/minutes-sample build/Minutes.app/Contents/MacOS/minutes
+```
+
 To look at a screen without opening a window:
 
 ```sh
