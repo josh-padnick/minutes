@@ -136,6 +136,9 @@ pub struct Settings {
     pub vocabulary: str = ""
     pub live_notes: bool = true
     pub auto_record: bool = false
+    /// Ask GitHub for a newer version once a day, and when that last happened, in milliseconds since 1970.
+    pub daily_updates: bool = true
+    pub updates_asked: i64 = 0
     /// Keep a video of the meeting window beside the audio.
     pub record_video: bool = true
     /// Meetings on the calendar the user chose to record, or not to, one by one.

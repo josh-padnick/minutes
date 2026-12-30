@@ -8,6 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 PATH="$HOME/.blood/bin:$PATH"
 app=build/Minutes.app
+new=build/new/Minutes.app
 
 mkdir -p build
 swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -o build/minutes-helper helper/*.swift
@@ -17,26 +18,32 @@ if [ ! -f build/Minutes.icns ] || [ resources/icon.swift -nt build/Minutes.icns 
   iconutil -c icns -o build/Minutes.icns build/Minutes.iconset
 fi
 
-# Replacing the app under a recording would cost its last steps.
-if pgrep -f "$PWD/$app/Contents/MacOS/minutes-helper record " >/dev/null; then
-  echo "Minutes is recording. Stop the recording, then build again." >&2
-  exit 1
+rm -rf "$new"
+mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
+cp resources/Info.plist "$new/Contents/Info.plist"
+# So the app can tell whether there is a newer version, and where to build it.
+if commit=$(git rev-parse HEAD 2>/dev/null); then
+  /usr/libexec/PlistBuddy -c "Add :MinutesCommit string $commit" -c "Add :MinutesSource string $PWD" "$new/Contents/Info.plist"
 fi
-rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp resources/Info.plist "$app/Contents/Info.plist"
-cp build/Minutes.icns "$app/Contents/Resources/"
-cp -R resources/extension "$app/Contents/Resources/"
-cp build/minutes build/minutes-helper "$app/Contents/MacOS/"
+cp build/Minutes.icns "$new/Contents/Resources/"
+cp -R resources/extension "$new/Contents/Resources/"
+cp build/minutes build/minutes-helper "$new/Contents/MacOS/"
 identity="${MINUTES_SIGN_IDENTITY:-}"
 if [ -z "$identity" ]; then
   identity="Minutes Local Signing"
   security find-certificate -c "$identity" >/dev/null 2>&1 || identity="-"
 fi
 # The helper carries the app's own identifier: macOS tells anyone else that notifications were never allowed.
-codesign --force --sign "$identity" --identifier com.joshpadnick.minutes "$app/Contents/MacOS/minutes-helper"
-codesign --force --sign "$identity" "$app"
-codesign --verify --strict "$app"
+codesign --force --sign "$identity" --identifier com.joshpadnick.minutes "$new/Contents/MacOS/minutes-helper"
+codesign --force --sign "$identity" "$new"
+codesign --verify --strict "$new"
+# Only a finished app takes the old one's place. Replacing the app under a recording would cost its last steps.
+if pgrep -f "Minutes.app/Contents/MacOS/minutes-helper record " >/dev/null; then
+  echo "Minutes is recording. Stop the recording, then build again." >&2
+  exit 3
+fi
+rm -rf "$app"
+mv "$new" "$app"
 echo "Built $PWD/$app"
 
 if [ "${1:-}" = "--install" ]; then

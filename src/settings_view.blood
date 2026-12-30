@@ -6,11 +6,11 @@ const MODELS: [str; 3] = ["haiku", "sonnet", "opus"]
 const MODEL_NAMES: [str; 3] = ["Haiku", "Sonnet", "Opus"]
 
 fn pane_name(p: minutes.Pane) -> str {
-    match p { .Notes => "Notes", .Recording => "Recording", .Permissions => "Permissions", .Names => "Speaker names", .Zoom => "Zoom cloud", .Topics => "Topics" }
+    match p { .Notes => "Notes", .Recording => "Recording", .Permissions => "Permissions", .Names => "Speaker names", .Zoom => "Zoom cloud", .Topics => "Topics", .Updates => "Updates" }
 }
 
 fn pane_symbol(p: minutes.Pane) -> str {
-    match p { .Notes => "pencil.line", .Recording => "waveform", .Permissions => "checkmark.shield", .Names => "person.2", .Zoom => "cloud", .Topics => "tag" }
+    match p { .Notes => "pencil.line", .Recording => "waveform", .Permissions => "checkmark.shield", .Names => "person.2", .Zoom => "cloud", .Topics => "tag", .Updates => "arrow.triangle.2.circlepath" }
 }
 
 fn settings_sidebar(s: minutes.State, base: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
@@ -74,6 +74,7 @@ fn settings(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>)
                 .Names => names_pane(s, k, mut v)
                 .Zoom => zoom_pane(s, k, mut v)
                 .Topics => topics_pane(s, k, mut v)
+                .Updates => updates_pane(s, k, mut v)
             }
         }
     }
@@ -245,6 +246,54 @@ fn topics_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Ms
         }
         v.row("add", ui.Box { w: .Hug }) { mut v => minutes.look.button(mut v, "b", "Add topic", "plus", .Soft, k, .AddTracker) }
     }
+}
+
+fn updates_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let u = s.update
+    let about = u.about
+    let short = about.commit[0..std.num.min(about.commit.len(), 7)].clone()
+    let version = if short.len() > 0 { "Version ${about.version} ($short)" } else { "A development build" }
+    let text = match u.state {
+        .Unknown => "See whether there is a newer version on GitHub."
+        .Checking => "Asking GitHub…"
+        .Current => "This is the newest version."
+        .Behind => if u.changes.len() == 1 { "There is 1 change since this version." } else { "There are ${u.changes.len()} changes since this version." }
+        .Apart => "This build has changes that aren't on GitHub, so there is nothing to compare."
+        .Failed => u.why.clone()
+        .Updating => "Getting and building the new version. This takes a minute or two, and you can keep working."
+        .Ready => "The new version is ready. Restart Minutes to use it."
+    }
+    group(mut v, "options", k) { mut v =>
+        row(mut v, "version", version, text, k) { mut v =>
+            match u.state {
+                .Checking | .Updating => ui.kit.spinner(mut v, "spin", 16.0, k.accent)
+                .Current => ready(mut v, "Up to date", k)
+                .Behind => if about.source.len() == 0 {
+                    minutes.look.write(mut v, "how", "Get it from GitHub", 13.0, ui.FACE_REGULAR, k.muted)
+                } else if s.live is .Some(_) {
+                    minutes.look.write(mut v, "wait", "After this recording", 13.0, ui.FACE_REGULAR, k.muted)
+                } else { minutes.look.button(mut v, "update", "Update", "", .Primary, k, .Update) }
+                .Ready => if s.live is .Some(_) { minutes.look.write(mut v, "wait", "After this recording", 13.0, ui.FACE_REGULAR, k.muted) } else { minutes.look.button(mut v, "restart", "Restart Minutes", "", .Primary, k, .Restart) }
+                .Unknown => minutes.look.button(mut v, "check", "Check now", "", .Soft, k, .CheckUpdates)
+                .Apart | .Failed => minutes.look.button(mut v, "check", "Check again", "", .Soft, k, .CheckUpdates)
+            }
+        }
+        minutes.look.rule(mut v, "r1", k)
+        row(mut v, "daily", "Check once a day", "Shows \"Update available\" in the sidebar when there is one. Nothing is installed until you say so.", k) { mut v => minutes.look.toggle(mut v, "s", "Check once a day", s.settings.daily_updates, k, .ToggleDailyUpdates) }
+    }
+    if u.changes.len() > 0 && u.state is .Behind | .Updating | .Ready {
+        section(mut v, "new-title", "What's new", k)
+        group(mut v, "new", k) { mut v =>
+            for i in 0..std.num.min(u.changes.len(), 12) {
+                v.row("c$i", ui.Box { gap: 9.0 }) { mut v =>
+                    minutes.look.write(mut v, "dot", "•", 13.5, ui.FACE_REGULAR, k.faint, 20.0)
+                    v.col("text", ui.Box { w: .Fill }) { mut v => minutes.look.write(mut v, "t", u.changes[i], 13.5, ui.FACE_REGULAR, k.ink, 20.0) }
+                }
+            }
+            if u.changes.len() > 12 { minutes.look.write(mut v, "more", "And ${u.changes.len() - 12} more.", 12.5, ui.FACE_REGULAR, k.muted) }
+        }
+    }
+    minutes.look.write(mut v, "privacy", "Checking tells GitHub which version you have, and nothing about you or your meetings.", 12.5, ui.FACE_REGULAR, k.muted, 18.0)
 }
 
 /// A setting: its name and what it does, with the control on the right.

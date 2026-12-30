@@ -2,7 +2,7 @@
 namespace minutes
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live, Video } {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live, Video, AppMenu } {
         let s = boot(helper_path())
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
@@ -15,6 +15,11 @@ pub fn main() -> u8 {
             { _id, s, mut v => minutes.view.draw(s, mut v) },
             { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }
         ) {
+            match AppMenu.take() {
+                2 => { s.check_updates(); r.invalidate(ui.app.MAIN) }
+                3 => { s.go(.Settings); r.invalidate(ui.app.MAIN) }
+                _ => {}
+            }
             let .Some(slot) = r.find_slot(ui.app.MAIN) else { Video.hide(); continue }
             let settled = true
             if move r.take_slot(slot) is .Some(w) {

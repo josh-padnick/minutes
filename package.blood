@@ -12,9 +12,9 @@ Package {
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["minutes_video_*"]
+        symbols: ["minutes_video_*", "minutes_menu_*"]
         macos: Link {
-            c_sources: ["native/video.m"]
+            c_sources: ["native/video.m", "native/menu.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "AVFoundation", "CoreMedia", "QuartzCore"]
         }

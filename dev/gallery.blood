@@ -93,6 +93,11 @@ priv fn stage(mut s: minutes.State, show: str) {
             s.settings.skipped_calendars = ["Google/Sam"]
             s.screen = .Upcoming
         }
+        "updates" | "updates-ready" => {
+            s.screen = .Settings
+            s.pane = .Updates
+            s.update = minutes.Update { about: minutes.About { version: "0.1.0", commit: "1fa42371fa4237", source: "/src" }, state: if show == "updates" { .Behind } else { .Ready }, changes: ["Check for updates from the Minutes menu", "Play the video beside the notes, with speaker tracks, an outline and points that jump to their moment"] }
+        }
         "blocked" => s.tools.access = minutes.Grants { microphone: .Denied, audio: .Granted }
         "settings-zoom" => { s.screen = .Settings; s.pane = .Zoom }
         "settings-topics" => { s.screen = .Settings; s.pane = .Topics }

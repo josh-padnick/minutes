@@ -1,0 +1,64 @@
+/// Updates: what the answer from GitHub means, and that a recording is never put at risk.
+namespace minutes
+
+test "the answer says whether there is something newer" {
+    let u = Update {}
+    u.learn("{\"status\":\"behind\",\"changes\":[\"Add video\",\"Fix names\"]}")
+    assert u.state is .Behind && u.changes == ["Add video", "Fix names"]
+    u.learn("{\"status\":\"current\",\"changes\":[]}")
+    assert u.state is .Current && u.changes.len() == 0
+    u.learn("nonsense")
+    assert u.state is .Failed && u.why.len() > 0
+}
+
+test "checking opens the page, and nothing is replaced during a recording" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = State { root: "/r", tools: Tools { helper: "/none" }, settings: Settings {}, screen: .Home }
+        let cmds = ui.Cmds.new<Msg>()
+        s.update = Update { about: About { commit: "abc", source: "/src" } }
+        update(mut s, .CheckUpdates, mut cmds)
+        assert s.screen == .Settings && s.pane == .Updates && s.update.state is .Checking && s.is_running(.CheckUpdates)
+        // Asking twice does not ask twice.
+        update(mut s, .CheckUpdates, mut cmds)
+        assert s.tasks.len() == 1
+
+        s.update.state = .Behind
+        s.live = .Some(Live { meeting: Meeting { id: "m", title: "Call", started: 0 }, log: Tail.new("/none"), heard: 0 })
+        update(mut s, .Update, mut cmds)
+        assert s.update.state is .Behind && !s.is_running(.Update)
+        s.live = .None
+        update(mut s, .Update, mut cmds)
+        assert s.update.state is .Updating && s.is_running(.Update)
+        // Looking again must not hide that an update is under way.
+        update(mut s, .CheckUpdates, mut cmds)
+        assert s.update.state is .Updating
+    }
+}
+
+test "GitHub is asked once a day, unless that is switched off" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = State { root: "/r", tools: Tools { helper: "/none" }, settings: Settings {}, screen: .Home, now: 10 * DAY }
+        // A build that does not know its own version has nothing to ask.
+        s.look_for_updates()
+        assert s.tasks.len() == 0
+        s.update.about.commit = "abc"
+        s.look_for_updates()
+        assert s.is_running(.CheckUpdates) && s.screen == .Home && load_settings("/r").updates_asked == 10 * DAY
+
+        s.tasks = []
+        s.update.learn("{\"status\":\"behind\",\"changes\":[\"Add video\"]}")
+        s.now += DAY - 1
+        s.look_for_updates()
+        assert s.tasks.len() == 0 && s.update.state is .Behind
+        s.now += 1
+        s.look_for_updates()
+        assert s.is_running(.CheckUpdates)
+
+        s.tasks = []
+        s.update.state = .Current
+        s.settings.daily_updates = false
+        s.now += 5 * DAY
+        s.look_for_updates()
+        assert s.tasks.len() == 0
+    }
+}

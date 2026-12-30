@@ -7,9 +7,9 @@ pub enum Screen { Home, Meeting, Live, Guest, Upcoming, Ask, Settings }
 
 /// The parts of Settings.
 @derive(Copy, Eq, Show)
-pub enum Pane { Notes, Recording, Permissions, Names, Zoom, Topics }
+pub enum Pane { Notes, Recording, Permissions, Names, Zoom, Topics, Updates }
 
-pub const PANES: [Pane; 6] = [.Notes, .Recording, .Permissions, .Names, .Zoom, .Topics]
+pub const PANES: [Pane; 7] = [.Notes, .Recording, .Permissions, .Names, .Zoom, .Topics, .Updates]
 
 @derive(Copy, Eq, Show)
 pub enum Tab { Notes, Outline, Transcript, Insights, Ask }
@@ -83,6 +83,9 @@ pub enum Work {
     /// Shows macOS's question and waits for the answer.
     Allow
     Calendar
+    About
+    CheckUpdates
+    Update
     InstallExtension
     Connect
     Sync
@@ -128,6 +131,7 @@ pub struct State {
     pub call_ignored: bool = false
     /// The meeting on the calendar that call is, if any.
     call_booking: str = ""
+    pub update: Update = Update {}
     pub agenda: Agenda = Agenda {}
     /// Calls on the calendar for the next week, soonest first, and whether it has been read yet.
     pub bookings: Vec<Booking> = []
@@ -197,6 +201,12 @@ pub enum Msg {
     Allow(Access)
     /// Whether to record one meeting on the calendar.
     RecordBooking { id: str, on: bool }
+    CheckUpdates
+    ToggleDailyUpdates
+    /// Gets and builds the new version.
+    Update
+    /// Quits and opens the new version.
+    Restart
     /// Whether to look at one calendar, by id.
     ToggleCalendar(str)
     /// Opens the page where the user adds a Google account to their Mac.
@@ -363,6 +373,7 @@ pub fn boot(helper: str) -> State needs { std.sys.Fs, std.sys.Process, std.sys.C
     }
     s.run(.Probe, "", [s.tools.helper.clone(), "probe"])
     s.run(.Names, "", [s.tools.helper.clone(), "names"])
+    s.run(.About, "", [s.tools.helper.clone(), "about"])
     s.check_access()
     // A login shell knows where the user installed things. The marks survive anything a profile prints.
     let shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
@@ -705,6 +716,13 @@ fn State.finish(mut s: State, move t: Task) needs { std.sys.Fs, std.sys.Process,
             s.tools.my_name = r.me
         }
         .Permissions | .Allow => if ok { s.tools.access = read_grants(std.sys.Fs.read_text("${t.dir}/out") ?? "") }
+        .About => if ok {
+            let about = std.json.decode<About>(std.sys.Fs.read_text("${t.dir}/out") ?? "") ?? About {}
+            if !(std.sys.Fs.exists("${about.source}/scripts/update.sh") ?? false) { about.source = "" }
+            s.update.about = about
+        }
+        .CheckUpdates => if ok { s.update.learn(std.sys.Fs.read_text("${t.dir}/out") ?? "") } else { s.update.fail(last_line(std.sys.Fs.read_text("${t.dir}/err") ?? "")) }
+        .Update => if ok { s.update.state = .Ready } else { s.update.fail(last_line(std.sys.Fs.read_text("${t.dir}/err") ?? "")) }
         .Calendar => if ok {
             s.agenda = read_agenda(std.sys.Fs.read_text("${t.dir}/out") ?? "")
             s.bookings = s.agenda.bookings(s.settings)
@@ -800,7 +818,7 @@ fn State.take_notes(mut s: State, id: str, text: str, engine: Engine) needs { st
 }
 
 priv fn last_line(text: str) -> str {
-    let last = "Zoom did not answer."
+    let last = "Something went wrong. Try again."
     for l in text.lines() { if l.trim().len() > 0 { last = l.trim() } }
     last
 }
@@ -944,6 +962,22 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
     match move msg {
         .Tick => s.tick(mut cmds)
         .RecordBooking { id, on } => s.pick_booking(id, on)
+        .CheckUpdates => s.check_updates()
+        .ToggleDailyUpdates => { s.settings.daily_updates = !s.settings.daily_updates; s.save_settings() }
+        .Update => {
+            // The new app takes the place of the one a recording is running from.
+            if s.live is .Some(_) || s.update.is_busy() || s.update.about.source.len() == 0 { return }
+            s.update.state = .Updating
+            let argv: Vec<str> = ["/bin/sh", "${s.update.about.source}/scripts/update.sh"]
+            if s.tools.helper.starts_with("/Applications/") { argv.push("--install") }
+            s.run(.Update, "", argv)
+        }
+        .Restart => {
+            if s.live is .Some(_) { return }
+            start_helper(s.tools, ["relaunch"]) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("Quit Minutes and open it again to finish."); return } }
+            s.stop_player()
+            cmds.quit()
+        }
         .ToggleCalendar(id) => {
             if s.settings.skipped_calendars.contains(id) { s.settings.skipped_calendars.retain { c => c != id } } else { s.settings.skipped_calendars.push(id.clone()) }
             s.save_settings()
@@ -1179,6 +1213,7 @@ fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.
     s.watch_calls()
     s.sync_zoom()
     s.sync_calendar()
+    s.look_for_updates()
     // Permissions are granted in another app, so keep looking while their status is on screen.
     let watching = (s.screen is .Settings && s.pane is .Names | .Permissions) || (s.screen is .Upcoming && !(s.tools.access.calendar is .Granted))
     if watching && (s.clock - s.checked) / SECOND >= 2 {
@@ -1208,6 +1243,31 @@ fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.
         let t = s.tasks.remove(i) catch { NotFound {} => break }
         s.finish(move t)
     }
+}
+
+const DAY: i64 = 86_400_000
+
+/// Asks GitHub once a day while the setting is on. Only a newer version is worth mentioning, so nothing else shows.
+fn State.look_for_updates(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let due = s.now - s.settings.updates_asked >= DAY || s.settings.updates_asked > s.now
+    if !s.settings.daily_updates || !due || s.update.about.commit.len() == 0 { return }
+    if s.update.is_busy() || s.update.state is .Ready { return }
+    s.ask_for_updates()
+}
+
+fn State.ask_for_updates(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    s.update.state = .Checking
+    s.settings.updates_asked = s.now
+    s.save_settings()
+    s.run(.CheckUpdates, "", [s.tools.helper.clone(), "updates"])
+}
+
+/// Shows the page about updates and asks GitHub.
+fn State.check_updates(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    s.pane = .Updates
+    s.go(.Settings)
+    if s.update.is_busy() || s.update.state is .Ready { return }
+    s.ask_for_updates()
 }
 
 /// Reads the calendar every few minutes, and at once when it is first allowed or the user looks at it.

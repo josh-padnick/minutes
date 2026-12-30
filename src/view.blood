@@ -92,6 +92,9 @@ fn sidebar(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) 
         v.col("foot", ui.Box { gap: 1.0, pad: ui.Insets.all(8.0) }) { mut v =>
             nav(mut v, "upcoming", "Upcoming", "calendar", s.screen is .Upcoming, k, .Go(.Upcoming))
             nav(mut v, "ask", "Ask your meetings", "sparkles", s.screen is .Ask, k, .Go(.Ask))
+            if s.update.state is .Behind | .Ready {
+                nav(mut v, "update", if s.update.state is .Ready { "Restart to update" } else { "Update available" }, "arrow.down.circle.fill", false, k, .GoSettings(.Updates))
+            }
             if s.tools.access.is_blocked() {
                 nav(mut v, "fix", "Fix permissions", "exclamationmark.triangle.fill", false, k, .GoSettings(.Permissions), true)
             }

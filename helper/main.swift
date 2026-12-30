@@ -78,6 +78,24 @@ do {
         for permission in Permission.allCases { states[permission.rawValue] = await permission.state().rawValue }
         json(states)
 
+    case "about":
+        json(Updates.about)
+
+    case "updates":
+        json(try await Updates.check(Updates.about["commit"] as? String ?? ""))
+
+    case "relaunch":
+        // Opens the app again once the copy that asked is gone.
+        let waiting = whenParentExits {
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            open.arguments = ["-n", Bundle.main.bundlePath]
+            try? open.run()
+            exit(0)
+        }
+        Lifetime.keep([waiting])
+        try await Task.sleep(for: .seconds(60))
+
     case "calendar":
         json(Agenda.upcoming(days: Int(options.require("days")) ?? 7))
 

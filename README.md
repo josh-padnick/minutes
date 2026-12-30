@@ -17,6 +17,8 @@ scripts/build-app.sh --install  # and copies it to /Applications
 
 The first recording makes macOS ask for the microphone (you) and system audio (everyone else). Allow both. Allow Screen recording too if you want video. Settings, under Permissions, shows what is allowed, asks for what is not, and opens the right page of System Settings when something was turned off. Run `scripts/make-cert.sh` once before building, and macOS will remember your answers between builds. The first time it signs, macOS asks for your password; choose Always Allow.
 
+**Minutes > Check for Updates** compares your copy with GitHub, lists what changed, and gets and builds the new version from the folder you built it in. It also looks once a day; turn that off in Settings, under Updates.
+
 ## Who is talking
 
 Your microphone is always you. For everyone else, Minutes watches who the call shows as talking and puts that name on the words. Set these up once in Settings, under Speaker names:
@@ -78,7 +80,7 @@ Shortcuts: ⌘R record, ⇧⌘H highlight, ⌘K ask, ⌘1 to ⌘5 tabs, ⌘P pla
 ```
 src/      the app, in Blood: state and behavior in app.blood, views in *view.blood
 helper/   Swift: capture, video, speech, on-device model, playback, speaker names, the guest, Zoom's API
-native/   Objective-C: the video player inside the window, which follows the sound
+native/   Objective-C: the video player inside the window, which follows the sound, and the Minutes menu
 resources/extension/   the Chrome extension; the guest's window runs the same names.js
 dev/      tools that render screens and run the notes pipeline without a window
 ```

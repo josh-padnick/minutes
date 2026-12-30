@@ -1,0 +1,36 @@
+/// Whether there is a newer Minutes on GitHub, and getting it.
+namespace minutes
+
+/// What this build says about itself. `source` is the folder it was built from; empty when that is gone.
+@derive(Eq, Show, std.Json)
+pub struct About { pub version: str = "", pub commit: str = "", pub source: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum Freshness {
+    Unknown
+    Checking
+    Current
+    Behind
+    /// Built from something that is not on GitHub, so there is nothing to compare.
+    Apart
+    Failed
+    Updating
+    /// The new version is in place and starts with the next launch.
+    Ready
+}
+
+pub struct Update { pub about: About = About {}, pub state: Freshness = .Unknown, pub changes: Vec<str> = [], pub why: str = "" }
+
+pub fn Update.is_busy(u: Update) -> bool { u.state is .Checking | .Updating }
+
+@derive(std.Json) priv struct Verdict { status: str = "", changes: Vec<str> = [] }
+
+/// Takes in what the helper found out.
+pub fn Update.learn(mut u: Update, out: str) {
+    let v = std.json.decode<Verdict>(out) ?? Verdict {}
+    u.changes = v.changes.clone()
+    u.state = match v.status { "current" => .Current, "behind" => .Behind, "apart" => .Apart, _ => .Failed }
+    u.why = if u.state is .Failed { "GitHub did not answer properly. Try again later." } else { "" }
+}
+
+pub fn Update.fail(mut u: Update, why: str) { u.state = .Failed; u.why = why.clone() }

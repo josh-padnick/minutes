@@ -1,0 +1,7 @@
+/// The native side of the Minutes menu; see `menu.m`.
+namespace minutes
+
+pub extern service AppMenu {
+    /// The item chosen since the last call: 2 for updates, 3 for settings, 0 for none. Meant to be called every turn.
+    fn take() -> u32 = "minutes_menu_take"
+}
