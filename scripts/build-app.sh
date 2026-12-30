@@ -17,6 +17,11 @@ if [ ! -f build/Minutes.icns ] || [ resources/icon.swift -nt build/Minutes.icns 
   iconutil -c icns -o build/Minutes.icns build/Minutes.iconset
 fi
 
+# Replacing the app under a recording would cost its last steps.
+if pgrep -f "$PWD/$app/Contents/MacOS/minutes-helper record " >/dev/null; then
+  echo "Minutes is recording. Stop the recording, then build again." >&2
+  exit 1
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp resources/Info.plist "$app/Contents/Info.plist"
