@@ -5,6 +5,7 @@ namespace minutes
 @derive(Eq, Show, std.Json)
 pub struct Booking {
     pub id: str = ""
+    pub calendar: str = ""
     pub title: str = ""
     /// Milliseconds since 1970.
     pub start: i64 = 0
@@ -18,6 +19,14 @@ pub struct Booking {
     pub link: str = ""
 }
 
+/// A calendar Minutes looks at, and how many events it has in the days ahead.
+@derive(Eq, Show, std.Json)
+pub struct Calendar { pub id: str = "", pub name: str = "", pub account: str = "", pub events: u64 = 0 }
+
+/// What the calendars on this Mac hold for the days ahead: only calls, but from every calendar.
+@derive(Eq, Show, std.Json)
+pub struct Agenda { pub calendars: Vec<Calendar> = [], pub events: Vec<Booking> = [] }
+
 /// The user's own choice for one meeting, which beats the setting for all calls.
 @derive(Eq, Show, std.Json)
 pub struct Pick { pub id: str, pub record: bool, pub end: i64 }
@@ -28,11 +37,14 @@ const EARLY: i64 = 10 * MINUTE
 
 pub fn Booking.name(b: Booking) -> str { if b.title.trim().len() > 0 { b.title.trim() } else { "Untitled meeting" } }
 
-/// Reads what the helper printed: calls only, soonest first, and one of each when calendars overlap.
-pub fn read_bookings(out: str) -> Vec<Booking> {
-    let found: Vec<Booking> = []
-    let all = std.json.decode<Vec<Booking>>(out) catch { std.json.Bad { .. } => return found }
-    for b in all {
+/// Reads what the helper printed, counting every event but keeping only calls. Calendars stay grouped by account.
+pub fn read_agenda(out: str) -> Agenda {
+    let all = std.json.decode<Agenda>(out) catch { std.json.Bad { .. } => return Agenda {} }
+    let calls: Vec<Booking> = []
+    let calendars = all.calendars.clone()
+    calendars.sort_by { (a: Calendar, b: Calendar) -> Ordering => a.id.cmp(b.id) }
+    for b in all.events {
+        for c in mut calendars { if c.id == b.calendar { c.events += 1 } }
         let call = b.clone()
         if meeting_link(b.text) is .Some(l) {
             call.link = l.0.clone()
@@ -41,9 +53,19 @@ pub fn read_bookings(out: str) -> Vec<Booking> {
             call.app = "Teams"
         } else { continue }
         call.text = ""
+        calls.push(move call)
+    }
+    Agenda { calendars, events: calls }
+}
+
+/// The calls on the calendars the user has not switched off: soonest first, and one of each when calendars overlap.
+pub fn Agenda.bookings(a: Agenda, s: Settings) -> Vec<Booking> {
+    let found: Vec<Booking> = []
+    for b in a.events {
+        if s.skipped_calendars.contains(b.calendar) { continue }
         let twin = false
-        for f in found { if f.start == call.start && (f.id == call.id || f.title == call.title) { twin = true } }
-        if !twin { found.push(move call) }
+        for f in found { if f.start == b.start && (f.id == b.id || f.title == b.title) { twin = true } }
+        if !twin { found.push(b.clone()) }
     }
     found.sort_by { (a: Booking, b: Booking) -> Ordering => a.start.cmp(b.start) }
     found

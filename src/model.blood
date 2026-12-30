@@ -129,6 +129,8 @@ pub struct Settings {
     pub auto_record: bool = false
     /// Meetings on the calendar the user chose to record, or not to, one by one.
     pub picks: Vec<Pick> = []
+    /// Calendars to leave out, such as a family member's.
+    pub skipped_calendars: Vec<str> = []
     pub template: str = "general"
     pub trackers: Vec<Tracker> = []
     /// What a guest calls itself. It says what it is, so nobody is recorded unawares.

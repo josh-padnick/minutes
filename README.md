@@ -30,7 +30,7 @@ Wrong name? Fix it at the top of the transcript and it changes everywhere in tha
 
 Upcoming lists the calls on your calendar for the next seven days and shows which ones Minutes will record. Each has its own switch; without a choice of yours, a call follows **Record every call**. Recording starts when you join, as long as Minutes is open, and the recording takes the meeting's name.
 
-Minutes reads the calendars on this Mac through macOS, so there is no separate sign-in and nothing is sent anywhere. For Google Calendar, add your Google account in System Settings, under Internet Accounts, and turn on Calendars. Meetings count as calls when they have a Zoom, Google Meet or Teams link. All-day events and ones you declined are left out.
+Minutes reads the calendars on this Mac through macOS, so there is no separate sign-in and nothing is sent anywhere. For Google Calendar, add your Google account in System Settings, under Internet Accounts, and turn on Calendars. Meetings count as calls when they have a Zoom, Google Meet or Teams link. All-day events and ones you declined are left out. Under Calendars, on the same screen, you can see every calendar Minutes looks at and switch off any that aren't yours, such as a family member's.
 
 ## Zoom cloud recordings
 

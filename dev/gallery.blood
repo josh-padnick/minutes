@@ -33,10 +33,23 @@ priv fn stage(mut s: minutes.State, show: str) {
             ]
             s.settings.auto_record = true
             s.settings.picks = [minutes.Pick { id: "b", record: false, end: at + 5_400_000 }]
+            s.agenda = minutes.Agenda { calendars: [minutes.Calendar { id: "Google/Me", name: "Me", account: "Google", events: 9 }] }
             if show == "upcoming" { s.screen = .Upcoming }
         }
         "upcoming-ask" => { s.tools.access.calendar = .Ask; s.screen = .Upcoming }
-        "upcoming-none" => { s.tools.access.calendar = .Granted; s.calendar_read = true; s.screen = .Upcoming }
+        "upcoming-none" => {
+            s.tools.access.calendar = .Granted
+            s.calendar_read = true
+            s.agenda = minutes.Agenda { calendars: [
+                minutes.Calendar { id: "Google/Family", name: "Family", account: "Google" }
+                minutes.Calendar { id: "Google/Me", name: "Me", account: "Google", events: 9 }
+                minutes.Calendar { id: "Google/Sam", name: "Sam", account: "Google", events: 2 }
+                minutes.Calendar { id: "iCloud/Home", name: "Home", account: "iCloud", events: 1 }
+                minutes.Calendar { id: "me@work.example/me@work.example", name: "me@work.example", account: "me@work.example" }
+            ] }
+            s.settings.skipped_calendars = ["Google/Sam"]
+            s.screen = .Upcoming
+        }
         "blocked" => s.tools.access = minutes.Grants { microphone: .Denied, audio: .Granted }
         "settings-zoom" => { s.screen = .Settings; s.pane = .Zoom }
         "settings-topics" => { s.screen = .Settings; s.pane = .Topics }

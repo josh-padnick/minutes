@@ -19,11 +19,39 @@ priv fn call(mut s: State, app: str) needs { std.sys.Fs, std.sys.Process, ui.des
 }
 
 test "only events with a call link are kept, once each and in order" {
-    let b = read_bookings("[{\"id\":\"2\",\"title\":\"Crit\",\"start\":20,\"end\":30,\"people\":[],\"text\":\"<a href=\\\"https://meet.google.com/abc-defg-hij\\\">Join</a>\"},{\"id\":\"1\",\"title\":\"Sync\",\"start\":10,\"end\":20,\"people\":[\"Ana\"],\"text\":\"https://us02web.zoom.us/j/86912345678?pwd=a\"},{\"id\":\"9\",\"title\":\"Sync\",\"start\":10,\"end\":20,\"people\":[],\"text\":\"https://us02web.zoom.us/j/86912345678?pwd=a\"},{\"id\":\"3\",\"title\":\"Lunch\",\"start\":15,\"end\":20,\"people\":[],\"text\":\"Cafe\"},{\"id\":\"4\",\"title\":\"\",\"start\":40,\"end\":50,\"people\":[],\"text\":\"https://teams.microsoft.com/l/meetup-join/x\"}]")
+    let a = read_agenda("{\"calendars\":[{\"id\":\"i/Home\",\"name\":\"Home\",\"account\":\"i\"},{\"id\":\"G/Me\",\"name\":\"Me\",\"account\":\"G\"},{\"id\":\"G/Kid\",\"name\":\"Kid\",\"account\":\"G\"}],\"events\":[{\"id\":\"2\",\"calendar\":\"G/Kid\",\"title\":\"Crit\",\"start\":20,\"end\":30,\"people\":[],\"text\":\"<a href=\\\"https://meet.google.com/abc-defg-hij\\\">Join</a>\"},{\"id\":\"1\",\"calendar\":\"G/Me\",\"title\":\"Sync\",\"start\":10,\"end\":20,\"people\":[\"Ana\"],\"text\":\"https://us02web.zoom.us/j/86912345678?pwd=a\"},{\"id\":\"9\",\"calendar\":\"G/Kid\",\"title\":\"Sync\",\"start\":10,\"end\":20,\"people\":[],\"text\":\"https://us02web.zoom.us/j/86912345678?pwd=a\"},{\"id\":\"3\",\"calendar\":\"G/Me\",\"title\":\"Lunch\",\"start\":15,\"end\":20,\"people\":[],\"text\":\"Cafe\"},{\"id\":\"4\",\"calendar\":\"G/Me\",\"title\":\"\",\"start\":40,\"end\":50,\"people\":[],\"text\":\"https://teams.microsoft.com/l/meetup-join/x\"}]}")
+    let b = a.bookings(Settings {})
     assert [x.id.clone() for x in b] == ["1", "2", "4"]
     assert b[0].app == "Zoom" && b[1].app == "Google Meet" && b[2].app == "Teams"
     assert b[1].link == "https://meet.google.com/abc-defg-hij" && b[2].name() == "Untitled meeting"
-    assert read_bookings("nonsense").len() == 0
+    // Events without a link still count, so the user can see their calendar was read.
+    assert [(x.name.clone(), x.events) for x in a.calendars] == [("Kid", 2), ("Me", 3), ("Home", 0)]
+    assert read_agenda("nonsense") == Agenda {}
+
+    // A shared meeting survives switching off one of the calendars it is on.
+    let without = a.bookings(Settings { skipped_calendars: ["G/Kid"] })
+    assert [x.id.clone() for x in without] == ["1", "4"]
+    let kid = a.bookings(Settings { skipped_calendars: ["G/Me"] })
+    assert [x.id.clone() for x in kid] == ["9", "2"]
+}
+
+test "switching a calendar off hides its calls at once and is remembered" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let kid = zoom("k", 5, 30)
+        kid.calendar = "G/Kid"
+        let s = ready([kid.clone()], true)
+        s.agenda = Agenda { calendars: [Calendar { id: "G/Kid", name: "Kid", account: "G", events: 1 }], events: [kid] }
+        s.calendar_read = true
+        s.screen = .Upcoming
+        let w = ui.Scene.open<Msg>(1_024, 1120.0, 740.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let row = main_area().child("upcoming").child("page").child("account-G").child("c-G/Kid").child("s")
+        click(mut w, mut sh, mut s, row)
+        assert s.bookings.len() == 0 && load_settings("/r").skipped_calendars == ["G/Kid"]
+        click(mut w, mut sh, mut s, row)
+        assert s.bookings.len() == 1 && load_settings("/r").skipped_calendars.len() == 0
+    }
 }
 
 test "a call is matched with the meeting it is closest to" {
@@ -96,6 +124,7 @@ test "calls that are not on the calendar follow the setting" {
 test "the switch beside an upcoming meeting changes only that meeting" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
         let s = ready([zoom("a", 5, 30), zoom("b", 45, 60)], true)
+        s.calendar_read = true
         s.screen = .Upcoming
         let w = ui.Scene.open<Msg>(1_024, 1120.0, 740.0)
         let sh = ui.Window.headless(.Light)

@@ -114,6 +114,7 @@ pub struct State {
     pub call_ignored: bool = false
     /// The meeting on the calendar that call is, if any.
     call_booking: str = ""
+    pub agenda: Agenda = Agenda {}
     /// Calls on the calendar for the next week, soonest first, and whether it has been read yet.
     pub bookings: Vec<Booking> = []
     pub calendar_read: bool = false
@@ -177,6 +178,8 @@ pub enum Msg {
     Allow(Access)
     /// Whether to record one meeting on the calendar.
     RecordBooking { id: str, on: bool }
+    /// Whether to look at one calendar, by id.
+    ToggleCalendar(str)
     /// Opens the page where the user adds a Google account to their Mac.
     AddAccount
     InstallExtension
@@ -633,7 +636,8 @@ fn State.finish(mut s: State, move t: Task) needs { std.sys.Fs, std.sys.Process,
         }
         .Permissions | .Allow => if ok { s.tools.access = read_grants(std.sys.Fs.read_text("${t.dir}/out") ?? "") }
         .Calendar => if ok {
-            s.bookings = read_bookings(std.sys.Fs.read_text("${t.dir}/out") ?? "")
+            s.agenda = read_agenda(std.sys.Fs.read_text("${t.dir}/out") ?? "")
+            s.bookings = s.agenda.bookings(s.settings)
             s.calendar_read = true
         }
         .InstallExtension => {
@@ -868,6 +872,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
     match move msg {
         .Tick => s.tick(mut cmds)
         .RecordBooking { id, on } => s.pick_booking(id, on)
+        .ToggleCalendar(id) => {
+            if s.settings.skipped_calendars.contains(id) { s.settings.skipped_calendars.retain { c => c != id } } else { s.settings.skipped_calendars.push(id.clone()) }
+            s.save_settings()
+            s.bookings = s.agenda.bookings(s.settings)
+        }
         .AddAccount => s.run(.Quiet, "", ["/usr/bin/open", "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension"])
         .GoSettings(pane) => { s.pane = pane; s.go(.Settings); s.checked = 0 }
         .LeaveSettings => s.go(match s.before {
@@ -1091,7 +1100,7 @@ fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.
 
 /// Reads the calendar every few minutes, and at once when it is first allowed or the user looks at it.
 fn State.sync_calendar(mut s: State) needs { std.sys.Fs, std.sys.Process } {
-    if !(s.tools.access.calendar is .Granted) { s.bookings = []; s.calendar_read = false; s.calendar_at = 0; return }
+    if !(s.tools.access.calendar is .Granted) { s.agenda = Agenda {}; s.bookings = []; s.calendar_read = false; s.calendar_at = 0; return }
     if s.is_running(.Calendar) || (s.calendar_at > 0 && (s.clock - s.calendar_at) / SECOND < 300) { return }
     s.calendar_at = s.clock
     s.run(.Calendar, "", [s.tools.helper.clone(), "calendar", "--days", "7"])
