@@ -11,4 +11,12 @@ Package {
         Dep { name: "motion", source: .Blood }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
     ]
+    ffi: Ffi {
+        symbols: ["minutes_video_*"]
+        macos: Link {
+            c_sources: ["native/video.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "AVFoundation", "CoreMedia", "QuartzCore"]
+        }
+    }
 }

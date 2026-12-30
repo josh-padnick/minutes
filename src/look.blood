@@ -109,25 +109,44 @@ pub fn button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, ki
     }
 }
 
-/// A square button that is only a symbol; `label` is its spoken name.
-pub fn icon_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg, color: Option<ui.Color> = .None, size: f32 = 32.0) {
+/// A square button that is only a symbol; `label` is its spoken name. A `hidden` one takes up its room, unseen until
+/// the keyboard gets to it.
+pub fn icon_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg, color: Option<ui.Color> = .None, size: f32 = 32.0, hidden: bool = false) {
     let st = v.style(ui.Style {
-        radius: 8.0, squircle: true, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.07)), pressed_bg: .Some(k.ink.with_alpha(0.14))
+        radius: std.num.min(size / 4.0, 8.0), squircle: true, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.07)), pressed_bg: .Some(k.ink.with_alpha(0.14))
+        opacity: if hidden { 0.0 } else { 1.0 }, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0)
     })
     v.row(key, ui.Box { w: pt(size), h: pt(size), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_click_label(label)
-        icon(mut v, "icon", symbol, size * 0.44, color ?? k.muted, 1u8)
+        icon(mut v, "icon", symbol, std.num.max(size * 0.44, 11.0), color ?? k.muted, 1u8)
     }
 }
 
-/// A small time that jumps the recording there.
-pub fn time_chip(mut v: ui.View<minutes.Msg>, key: str, at: u64, k: Look) {
-    let st = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(5.0, 2.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(k.tint(k.accent, 0.14)) })
-    v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
-        v.on_click(.Seek(at))
-        v.describe_click_label("Play from ${minutes.clock(at)}")
-        write(mut v, "t", minutes.clock(at), 11.5, ui.FACE_TABULAR_MONO, k.accent)
+/// The one round button: play.
+pub fn round_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg) {
+    let st = v.style(ui.Style {
+        radius: 22.0, bg: .Some(k.fill), hover_bg: .Some(ui.Color.over_srgb(k.fill, rgb(0x000000), 0.08)), pressed_bg: .Some(ui.Color.over_srgb(k.fill, rgb(0x000000), 0.16))
+    })
+    v.row(key, ui.Box { w: pt(44.0), h: pt(44.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "icon", symbol, 17.0, rgb(0xffffff), 1u8)
+    }
+}
+
+/// A button that floats over a page.
+pub fn pill(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg) {
+    let bg = if k.dark { k.tint(k.ink, 0.14) } else { k.bg }
+    let st = v.style(ui.Style {
+        radius: 17.0, pad: ui.Insets { left: 12.0, right: 15.0 }, bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, k.ink, 0.05)), pressed_bg: .Some(ui.Color.over_srgb(bg, k.ink, 0.10))
+        border_w: 1.0, border: .Some(k.line), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.14
+    })
+    v.row(key, ui.Box { w: .Hug, h: pt(34.0), gap: 7.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "icon", symbol, 12.0, k.accent, 1u8)
+        write(mut v, "label", label, 13.0, ui.FACE_MEDIUM, k.ink)
     }
 }
 

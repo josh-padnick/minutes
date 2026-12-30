@@ -36,10 +36,15 @@ pub fn draw(s: minutes.State, mut v: ui.View<minutes.Msg>) {
     if s.screen is .Live && !s.following { v.key(.Down, cmd, .Latest) }
     if s.screen is .Meeting {
         v.key(ui.KeyIn.Char { ch: '1' }, cmd, .Show(.Notes))
-        v.key(ui.KeyIn.Char { ch: '2' }, cmd, .Show(.Transcript))
-        v.key(ui.KeyIn.Char { ch: '3' }, cmd, .Show(.Insights))
-        v.key(ui.KeyIn.Char { ch: '4' }, cmd, .Show(.Ask))
+        v.key(ui.KeyIn.Char { ch: '2' }, cmd, .Show(.Outline))
+        v.key(ui.KeyIn.Char { ch: '3' }, cmd, .Show(.Transcript))
+        v.key(ui.KeyIn.Char { ch: '4' }, cmd, .Show(.Insights))
+        v.key(ui.KeyIn.Char { ch: '5' }, cmd, .Show(.Ask))
         v.key(ui.KeyIn.Char { ch: 'p' }, cmd, .PlayPause)
+        // A text field being typed in keeps the arrows to itself.
+        v.key(.Left, ui.Mods {}, .Skip(-SKIP))
+        v.key(.Right, ui.Mods {}, .Skip(SKIP))
+        if s.is_enlarged() { v.key(.Escape, ui.Mods {}, .Enlarge) }
         if s.confirming_delete { v.key(.Escape, ui.Mods {}, .CancelDelete) }
         if s.picking_template { v.key(.Escape, ui.Mods {}, .PickTemplate) }
     }
@@ -321,6 +326,11 @@ fn live(s: minutes.State, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.M
                     v.spacer("g", minutes.look.pt(6.0), minutes.look.pt(1.0))
                     if l.meeting.attended { meter(mut v, "me", "You", l.level_me, k.me, k) }
                     if l.phase.is_live() { meter(mut v, "them", if l.meeting.attended { "Them" } else { "Call" }, l.level_them, k.them, k) }
+                    if l.filming && l.phase is .Recording {
+                        v.spacer("g2", minutes.look.pt(6.0), minutes.look.pt(1.0))
+                        minutes.look.icon(mut v, "film", "video.fill", 11.0, k.muted)
+                        minutes.look.write(mut v, "film-name", "Video", 12.0, ui.FACE_REGULAR, k.muted)
+                    }
                 }
             }
             if l.phase is .Recording | .Paused {
@@ -396,7 +406,7 @@ fn live_notes(s: minutes.State, l: minutes.Live, k: minutes.look.Look, mut v: ui
                 let why = if !s.settings.live_notes { "Live notes are off. You can turn them on in Settings." } else if !s.settings.chosen || !s.engine_ready() { "Pick who writes your notes in Settings to see them here as you talk." } else { "Key points show up here after a minute or so of conversation." }
                 minutes.look.write(mut v, "none", why, 12.5, ui.FACE_REGULAR, k.faint, 18.0)
             }
-            for i in 0..l.bullets.len() { point(mut v, "b$i", l.bullets[i], .None, k, 13.0) }
+            for i in 0..l.bullets.len() { point(mut v, "b$i", l.bullets[i], k, 13.0) }
             v.spacer("gap", .Fill, minutes.look.pt(8.0))
             minutes.look.write(mut v, "mine", "Your notes", 12.0, ui.FACE_SEMIBOLD, k.muted)
             if l.meeting.marks.len() == 0 {
@@ -419,13 +429,16 @@ fn live_notes(s: minutes.State, l: minutes.Live, k: minutes.look.Look, mut v: ui
     }
 }
 
-/// A bullet that wraps, with an optional time to jump to.
-fn point(mut v: ui.View<minutes.Msg>, key: str, text: str, at: Option<u64>, k: minutes.look.Look, size: f32) {
+/// A bullet that wraps.
+fn point(mut v: ui.View<minutes.Msg>, key: str, text: str, k: minutes.look.Look, size: f32) {
     v.row(key, ui.Box { gap: 9.0 }) { mut v =>
-        v.col("dot", ui.Box { w: minutes.look.pt(5.0), pad: ui.Insets { top: size * 0.75 - 1.5 } }) { mut v =>
-            v.rect("d", ui.Box { w: minutes.look.pt(4.0), h: minutes.look.pt(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(k.faint) }) })
-        }
+        bullet(mut v, size, k)
         v.col("text", ui.Box { w: .Fill }) { mut v => minutes.look.write(mut v, "t", text, size, ui.FACE_REGULAR, k.ink, size * 1.5) }
-        if at is .Some(ms) { v.row("when", ui.Box { w: .Hug, pad: ui.Insets { top: 1.5 } }) { mut v => minutes.look.time_chip(mut v, "at", ms, k) } }
+    }
+}
+
+fn bullet(mut v: ui.View<minutes.Msg>, size: f32, k: minutes.look.Look) {
+    v.col("dot", ui.Box { w: minutes.look.pt(5.0), pad: ui.Insets { top: size * 0.75 } }) { mut v =>
+        v.rect("d", ui.Box { w: minutes.look.pt(4.0), h: minutes.look.pt(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(k.faint) }) })
     }
 }

@@ -2,11 +2,54 @@
 ///
 ///     MINUTES_HOME=/tmp/demo MINUTES_SHOW=insights ./gallery --headless-render out.png --frames 3
 ///
+/// Stages add up: `labelled+crowd+long+video+outline` is the outline of a long call with six people and a video,
+/// whose picture is only drawn in a real window and shows as black here.
+///
 /// `minutes.gallery.notes` runs the notes pipeline with a real engine and prints the result.
 namespace minutes.gallery
 
+/// The demo's notes as they are written now: key points with labels, and what was said in each chapter.
+priv fn label_notes(mut m: minutes.Meeting) {
+    let labels = ["Pilot results", "Onboarding", "Single sign-on", "Security work", "Competing quote", "Proposed price"]
+    for i in 0..labels.len() { m.notes.sections[0].points[i].label = labels[i].clone() }
+    let said = [
+        "42 people were active last week, and most of them came back every day.", "Connecting the calendar takes about 20 minutes, and 3 teams gave up partway through.",
+        "Security wants single sign-on before the pilot goes any wider.", "The other quote was $$100 a seat; anything under that for 40 seats is an easy yes.",
+        "You proposed $$25 a seat, billed annually.", "Finance still has to sign off.", "Both sides settled on January 20."
+    ]
+    for i in 0..said.len() {
+        let c = std.num.min(i * 2 / 3, m.notes.chapters.len() - 1)
+        m.notes.chapters[c].points.push(minutes.Point { text: said[i].clone(), at: .Some(m.notes.chapters[c].at + 1_000 + i % 2 * 6_000) })
+    }
+}
+
+/// Six people on the other side, one with a name too long for its place.
+priv fn crowd(mut m: minutes.Meeting) {
+    m.people = ["Priya Shah", "Marcus Lee", "Dana Cole", "Wei Chen", "Ana Ruiz", "Bartholomew Featherstonehaugh-Wellington (Northwind Platform Infrastructure)"]
+    let turn: u64 = 0
+    for l in mut m.lines { if l.who is .Them { l.person = .Some(turn % 6); turn += 1 } }
+}
+
+/// The same call stretched to an hour and a quarter, with a title too long for one line.
+priv fn lengthen(mut m: minutes.Meeting) {
+    m.title = "Quarterly planning for the platform team and everyone it works with, including the onboarding and security groups"
+    m.notes.chapters[2].title = "Pricing, the competing quote, and who in finance has to agree to it before the end of the month"
+    m.duration *= 55
+    for l in mut m.lines { l.start *= 55; l.end *= 55 }
+    for c in mut m.notes.chapters { c.at *= 55 }
+}
+
 priv fn stage(mut s: minutes.State, show: str) {
     match show {
+        "labelled" => label_notes(mut s.meetings[0])
+        "crowd" => crowd(mut s.meetings[0])
+        "long" => lengthen(mut s.meetings[0])
+        "video" => s.video = "video.mp4"
+        "scrolled" => s.reading = false
+        "enlarged" => s.enlarged = true
+        "playing" => { s.cue = s.meetings[0].duration * 3 / 10; s.meetings[0].marks = [minutes.Mark { at: s.cue }] }
+        "unwritten" => { s.meetings[0].written_by = ""; s.meetings[0].notes = minutes.Notes {} }
+        "outline" => s.tab = .Outline
         "home" => { s.meetings = []; s.screen = .Home; s.settings.chosen = false }
         "transcript" => s.tab = .Transcript
         "insights" => s.tab = .Insights
@@ -61,7 +104,7 @@ priv fn stage(mut s: minutes.State, show: str) {
         "search" => { s.query = "pricing"; s.found = minutes.search(s.meetings, s.query, true) }
         "templates" => s.picking_template = true
         "banner" => s.call = "Zoom"
-        "toast" => { s.toast = "Notes copied"; s.toast_until = std.u64.MAX }
+        "toast" => { s.toast = "Brief copied"; s.toast_until = std.u64.MAX }
         "empty" => { s.meetings[0].written_by = "" }
         "live" => {
             let m = s.meetings[0].clone()
@@ -71,7 +114,7 @@ priv fn stage(mut s: minutes.State, show: str) {
             m.duration = 49_300
             m.marks = [minutes.Mark { at: 21_000 }, minutes.Mark { at: 41_000, text: "They'd pay up to $$40 a seat" }]
             s.live = .Some(minutes.Live {
-                needs_access: m.people.len() == 0
+                needs_access: m.people.len() == 0, filming: true
                 meeting: move m, phase: .Recording, log: minutes.Tail.new("/dev/null"), heard: s.clock, level_me: 62, level_them: 8
                 hearing_me: "We were thinking twenty five"
                 bullets: ["Pilot: 42 active users last week, most daily", "Onboarding takes 20 minutes; 3 teams quit partway", "Security needs single sign-on before a wider rollout", "You: test build by Thursday"]
@@ -101,9 +144,9 @@ pub fn main() -> u8 {
         s.settings.chosen = false
         s.take_zoom()
         s.settings.chosen = true
-        stage(mut s, std.sys.Env.var("MINUTES_SHOW") ?? "notes")
-        let w = std.num.parse_f64(std.sys.Env.var("MINUTES_WIDTH") ?? "1120") ?? 1120.0
-        ui.app.run("Minutes", w.to_f32(), (std.num.parse_f64(std.sys.Env.var("MINUTES_HEIGHT") ?? "740") ?? 740.0).to_f32(), move s,
+        for part in (std.sys.Env.var("MINUTES_SHOW") ?? "notes").split("+") { stage(mut s, part) }
+        let w = std.num.parse_f64(std.sys.Env.var("MINUTES_WIDTH") ?? "1320") ?? 1320.0
+        ui.app.run("Minutes", w.to_f32(), (std.num.parse_f64(std.sys.Env.var("MINUTES_HEIGHT") ?? "840") ?? 840.0).to_f32(), move s,
             { s, mut v => minutes.view.draw(s, mut v) },
             { mut _s, move _msg, mut _cmds => {} }
         )

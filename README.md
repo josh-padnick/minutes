@@ -15,7 +15,7 @@ scripts/build-app.sh            # builds build/Minutes.app
 scripts/build-app.sh --install  # and copies it to /Applications
 ```
 
-The first recording makes macOS ask for the microphone (you) and system audio (everyone else). Allow both. Settings, under Permissions, shows what is allowed, asks for what is not, and opens the right page of System Settings when something was turned off. Run `scripts/make-cert.sh` once before building, and macOS will remember your answers between builds. The first time it signs, macOS asks for your password; choose Always Allow.
+The first recording makes macOS ask for the microphone (you) and system audio (everyone else). Allow both. Allow Screen recording too if you want video. Settings, under Permissions, shows what is allowed, asks for what is not, and opens the right page of System Settings when something was turned off. Run `scripts/make-cert.sh` once before building, and macOS will remember your answers between builds. The first time it signs, macOS asks for your password; choose Always Allow.
 
 ## Who is talking
 
@@ -63,20 +63,22 @@ There are no API keys. Minutes removes `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` 
 ## What it does
 
 - Notices when Zoom, Meet, Teams, Slack or FaceTime starts using the microphone and offers to record, or records by itself if you turn that on
+- Video of the meeting window, played beside the notes in step with the sound. Only that window is filmed, and in a browser only while the call's tab is in front; turn it off in Settings, under Recording
 - Live transcript, running notes, highlights and typed notes during the call
-- Afterwards: summary, action items, decisions, chapters, and seven layouts such as sales call and 1:1
-- Every point links to the moment it was said; playback at up to 2×; highlights save as audio clips
+- Afterwards: summary, key points, action items, decisions, an outline by chapter, and seven layouts such as sales call and 1:1
+- Every point is a click away from the moment it was said, in the recording and the transcript; playback at up to 2×; highlights save as audio clips
 - Insights: who talked, longest stretch, wait before replying, questions, pace, and where your topics came up
 - Ask one meeting or all of them; search everything said
 - Copy or save as Markdown
 
-Shortcuts: ⌘R record, ⇧⌘H highlight, ⌘K ask, ⌘1 to ⌘4 tabs, ⌘P play, ⌘, settings.
+Shortcuts: ⌘R record, ⇧⌘H highlight, ⌘K ask, ⌘1 to ⌘5 tabs, ⌘P play, ← and → skip 15 seconds, ⌘, settings.
 
 ## How it fits together
 
 ```
 src/      the app, in Blood: state and behavior in app.blood, views in *view.blood
-helper/   Swift: capture, speech, on-device model, playback, speaker names, the guest, Zoom's API
+helper/   Swift: capture, video, speech, on-device model, playback, speaker names, the guest, Zoom's API
+native/   Objective-C: the video player inside the window, which follows the sound
 resources/extension/   the Chrome extension; the guest's window runs the same names.js
 dev/      tools that render screens and run the notes pipeline without a window
 ```
@@ -102,6 +104,6 @@ MINUTES_HOME=/path/to/demo MINUTES_HELPER=build/minutes-helper MINUTES_SHOW=insi
 
 - Speaker names depend on how Zoom and Meet draw their windows, so an update on their side can stop them. Recording and transcripts carry on without them.
 - Two people sharing one microphone or room get one name.
-- Audio only, no video.
+- Video starts once an app in the call has used your microphone, so a webinar you only listen to has none.
 - System audio includes anything else your Mac plays during the call.
 - Blood is an early release with breaking changes, so `package.blood` pins the version.

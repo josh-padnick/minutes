@@ -2,7 +2,7 @@
 namespace minutes
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live } {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live, Video } {
         let s = boot(helper_path())
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
@@ -15,22 +15,38 @@ pub fn main() -> u8 {
             { _id, s, mut v => minutes.view.draw(s, mut v) },
             { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }
         ) {
-            if !(s.screen is .Live) { continue }
-            let .Some(slot) = r.find_slot(ui.app.MAIN) else { continue }
+            let .Some(slot) = r.find_slot(ui.app.MAIN) else { Video.hide(); continue }
+            let settled = true
             if move r.take_slot(slot) is .Some(w) {
                 let window = move w
-                s.follow(mut window.session.scene)
+                if s.screen is .Live { s.follow(mut window.session.scene) }
+                let moved = s.follow_playhead(mut window.session.scene)
+                if !s.show_video(window.session.scene.surface(VIDEO_SLOT)) { window.session.invalidate() }
+                settled = !window.session.has_work() && !moved
                 r.restore_slot(slot, move window)
             }
+            // The next turn draws first and then sleeps, so come straight back to keep the video and the transcript with it.
+            if !settled { r.wake_now() }
         }
         0
     }
 }
 
+/// Keeps the video over its place in the frame on screen, showing what is being heard. Returns false when it cannot be
+/// played, so its place has to go.
+fn State.show_video(mut s: State, place: Option<ui.engine.SurfacePlacement>) -> bool needs { Video } {
+    let .Some(p) = place else { Video.hide(); return true }
+    if !p.visible || s.video.len() == 0 { Video.hide(); return true }
+    let playing = if s.player is .Some(x) { x.meeting == s.selected && x.playing && x.started && s.held is .None } else { false }
+    let shown = Video.show(std.bytes.of_str(s.video), s.position(s.selected) ?? 0, playing, s.rate.to_f32() / 100.0, p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.radii.tl)
+    if !shown { s.video = "" }
+    shown
+}
+
 fn window(s: State) -> ui.app.WindowSpec {
     ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.Size { w: 1120.0, h: 740.0 }, min: .Some(ui.Size { w: 900.0, h: 560.0 }), toolbar: .Unified {}
+            initial_size: ui.Size { w: 1320.0, h: 840.0 }, min: .Some(ui.Size { w: 1080.0, h: 640.0 }), toolbar: .Unified {}
         }
         theme: if s.dark { .Dark } else { .Light }
     }

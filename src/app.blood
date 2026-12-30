@@ -12,7 +12,7 @@ pub enum Pane { Notes, Recording, Permissions, Names, Zoom, Topics }
 pub const PANES: [Pane; 6] = [.Notes, .Recording, .Permissions, .Names, .Zoom, .Topics]
 
 @derive(Copy, Eq, Show)
-pub enum Tab { Notes, Transcript, Insights, Ask }
+pub enum Tab { Notes, Outline, Transcript, Insights, Ask }
 
 @derive(Copy, Eq, Show)
 pub enum Phase { Starting, Downloading, Joining, Waiting, Recording, Paused, Saving }
@@ -45,6 +45,8 @@ pub struct Live {
     talks: Vec<Talk> = []
     /// Zoom's names are out of reach until the user allows Accessibility.
     pub needs_access: bool = false
+    /// The meeting window is being filmed.
+    pub filming: bool = false
 }
 
 pub struct Player {
@@ -53,6 +55,10 @@ pub struct Player {
     log: Tail
     pub at: u64
     pub playing: bool = true
+    /// The helper takes a moment to start; until its first report nothing can be heard.
+    started: bool = false
+    /// Reports from before this moment may still be about where a seek left from.
+    sought: u64 = 0
 }
 
 /// What a background job is for.
@@ -105,6 +111,14 @@ pub struct State {
     pub live: Option<Live> = .None
     pub player: Option<Player> = .None
     pub rate: u64 = 100
+    /// Where the open meeting will play from while it is not in the player.
+    pub cue: u64 = 0
+    /// Where the pointer is holding the playhead during a drag.
+    pub held: Option<u64> = .None
+    /// The open meeting's video; empty when it has none.
+    pub video: str = ""
+    /// The video fills the screen beside the sidebar, over the notes.
+    pub enlarged: bool = false
     tasks: Vec<Task> = []
     relays: Vec<Relay> = []
     next_task: u64 = 0
@@ -146,6 +160,11 @@ pub struct State {
     quitting: bool = false
     /// The live transcript keeps up with the newest words.
     pub following: bool = true
+    /// The open meeting's transcript keeps up with the playhead.
+    pub reading: bool = true
+    /// The transcript has been put where the playhead is since it was opened.
+    placed: bool = false
+    /// Where the transcript on screen was last seen, to tell when the user scrolls.
     scroll: f32 = 0.0
 }
 
@@ -197,7 +216,16 @@ pub enum Msg {
     Send
     Suggest(str)
     PlayPause
+    /// Plays from a moment.
     Seek(u64)
+    /// Jumps by some milliseconds, staying paused if paused.
+    Skip(i64)
+    /// Drags the playhead without moving the sound yet.
+    Hold(u64)
+    LetGo
+    /// Drops the playhead somewhere on the timeline.
+    Drop(u64)
+    Enlarge
     Rate
     CopyNotes
     CopyTranscript
@@ -217,11 +245,12 @@ pub enum Msg {
     Language(str)
     ToggleLiveNotes
     ToggleAutoRecord
+    ToggleVideo
     TrackerName { i: u64, text: str }
     TrackerWords { i: u64, text: str }
     AddTracker
     RemoveTracker(u64)
-    /// Scrolls the live transcript back to the newest words.
+    /// Takes the transcript back to the newest words, or to the playhead.
     Latest
     IgnoreCall
     Quit
@@ -281,10 +310,14 @@ pub fn State.is_encoding(s: State, id: str) -> bool {
 
 pub fn State.is_busy(s: State) -> bool { s.live is .Some(_) || s.player is .Some(_) || s.tasks.len() > 0 || s.toast.len() > 0 }
 
-/// How far into `id` playback is, when it is loaded in the player.
+/// How far into `id` the playhead is; none until someone moves it.
 pub fn State.position(s: State, id: str) -> Option<u64> {
-    if s.player is .Some(p) && p.meeting == id { .Some(p.at) } else { .None }
+    if s.held is .Some(_) { return s.held }
+    if s.player is .Some(p) && p.meeting == id { return .Some(p.at) }
+    if s.cue > 0 { .Some(s.cue) } else { .None }
 }
+
+pub fn State.is_enlarged(s: State) -> bool { s.enlarged && s.video.len() > 0 }
 
 pub fn State.engine_ready(s: State) -> bool { s.tools.has(s.settings.engine) }
 
@@ -326,6 +359,7 @@ pub fn boot(helper: str) -> State needs { std.sys.Fs, std.sys.Process, std.sys.C
     if s.meetings.len() > 0 {
         s.screen = .Meeting
         s.selected = s.meetings[0].id.clone()
+        s.find_video()
     }
     s.run(.Probe, "", [s.tools.helper.clone(), "probe"])
     s.run(.Names, "", [s.tools.helper.clone(), "names"])
@@ -471,6 +505,7 @@ fn State.start_recording(mut s: State, from_call: bool, link: str, app: str) nee
         std.sys.write_text("$dir/control", "")?
         std.sys.write_text("$dir/events.jsonl", "")?
         let args: Vec<str> = ["record", "--dir", dir.clone(), "--locale", s.settings.locale.clone(), "--vocabulary", vocabulary]
+        if s.settings.record_video { args.push("--video"); args.push("1") }
         if link.len() > 0 { for a in ["--guest", link.clone(), "--guest-name", s.settings.guest_name.clone()] { args.push(a.clone()) } }
         start_helper(s.tools, args)?
     } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("Could not start recording. Check that your disk has space."); return } }
@@ -507,6 +542,7 @@ fn Live.listen(mut l: Live, clock: u64) -> bool needs { std.sys.Fs } {
             }
             "people" | "talk" => { l.meeting.meet(mut l.talks, e); named = true }
             "access" => l.needs_access = !e.on
+            "video" => l.filming = e.on
             "level" => { l.level_me = e.me; l.level_them = e.them; l.meeting.duration = e.at }
             "state" => match e.state {
                 "recording" => if !(l.phase is .Saving) { l.phase = .Recording }
@@ -576,14 +612,47 @@ fn State.refresh_bullets(mut s: State) needs { std.sys.Fs, std.sys.Process } {
 fn State.stop_player(mut s: State) needs { std.sys.Fs } {
     if s.player is .Some(p) { send_command("${p.dir}/control", "stop") }
     s.player = .None
+    s.cue = 0
+    s.held = .None
+    s.reading = true
+}
+
+fn State.find_video(mut s: State) needs { std.sys.Fs } {
+    let path = "${meeting_dir(s.root, s.selected)}/video.mp4"
+    s.video = if std.sys.Fs.exists(path) ?? false { path } else { "" }
+}
+
+/// Times in notes are whole seconds; the words they point at start partway through one.
+fn State.spoken(s: State, at: u64) -> u64 {
+    let .Some(i) = s.index_of(s.selected) else { return at }
+    for l in s.meetings[i].lines { if !l.echo && l.start >= at { return if at % 1_000 == 0 && l.start < at + 1_000 { l.start } else { at } } }
+    at
+}
+
+/// The line being said at `at`, or the last one before it.
+pub fn Meeting.line_at(m: Meeting, at: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..m.lines.len() { if !m.lines[i].echo && m.lines[i].start <= at { found = .Some(i) } }
+    found
+}
+
+/// Moves the playhead without starting or stopping the sound.
+fn State.move_to(mut s: State, at: u64) needs { std.sys.Fs } {
+    let clock = s.clock
+    s.reading = true
+    if s.player is .Some(p) && p.meeting == s.selected {
+        send_command("${p.dir}/control", "seek $at")
+        s.edit_player { mut p => p.at = at; p.sought = clock }
+    } else { s.cue = at }
 }
 
 fn State.play(mut s: State, at: u64) needs { std.sys.Fs, std.sys.Process } {
     let id = s.selected.clone()
     if s.player is .Some(p) && p.meeting == id {
-        send_command("${p.dir}/control", "seek $at")
-        if !p.playing { send_command("${p.dir}/control", "resume") }
-        s.edit_player { mut p => p.at = at; p.playing = true }
+        let paused = if p.playing { "" } else { "${p.dir}/control" }
+        s.move_to(at)
+        if paused.len() > 0 { send_command(paused, "resume") }
+        s.edit_player { mut p => p.playing = true }
         return
     }
     s.stop_player()
@@ -626,7 +695,8 @@ fn State.finish(mut s: State, move t: Task) needs { std.sys.Fs, std.sys.Process,
                 if line == "@dark" { s.dark = true }
             }
         }
-        .Encode { .. } | .Quiet => {}
+        .Encode { .. } => s.find_video()
+        .Quiet => {}
         .Names => {
             let r = std.json.decode<Ready>(std.sys.Fs.read_text("${t.dir}/out") ?? "") ?? Ready {}
             s.tools.extension = r.extension
@@ -848,6 +918,8 @@ fn State.go(mut s: State, screen: Screen) {
 fn State.open(mut s: State, id: str) needs { std.sys.Fs } {
     if s.selected != id { s.stop_player(); s.tab = .Notes }
     s.selected = id.clone()
+    s.find_video()
+    s.enlarged = false
     s.screen = .Meeting
     s.picking_template = false
     s.confirming_delete = false
@@ -886,8 +958,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         })
         .Go(screen) => { s.go(screen); s.ask_draft = ""; s.picking_template = false; s.confirming_delete = false }
         .Open(id) => s.open(id)
-        .OpenAt { id, at } => { s.open(id); s.tab = .Transcript; s.play(at) }
-        .Show(tab) => { s.tab = tab; s.picking_template = false; s.confirming_delete = false }
+        .OpenAt { id, at } => { s.open(id); s.tab = .Transcript; s.play(s.spoken(at)) }
+        .Show(tab) => { s.tab = tab; s.enlarged = false; s.picking_template = false; s.confirming_delete = false }
         .Search(q) => { s.query = q; s.refresh_search() }
 
         .Record => s.record(false)
@@ -981,16 +1053,27 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 send_command("${p.dir}/control", if p.playing { "pause" } else { "resume" })
                 s.edit_player { mut p => p.playing = !p.playing }
             } else {
-                s.play(0)
+                s.play(s.cue)
             }
         }
-        .Seek(at) => s.play(at)
+        .Seek(at) => s.play(s.spoken(at))
+        .Skip(by) => if s.index_of(s.selected) is .Some(i) {
+            let from = (s.position(s.selected) ?? 0).to_i64()
+            s.move_to(std.num.clamp(from + by, 0, s.meetings[i].duration.to_i64()).to_u64())
+        }
+        .Hold(at) => s.held = .Some(at)
+        .LetGo => s.held = .None
+        .Drop(at) => {
+            s.held = .None
+            if s.player is .Some(p) && p.meeting == s.selected { s.move_to(at) } else { s.play(at) }
+        }
+        .Enlarge => { s.enlarged = !s.enlarged; s.picking_template = false }
         .Rate => {
             s.rate = match s.rate { 100 => 125, 125 => 150, 150 => 200, _ => 100 }
             if s.player is .Some(p) { send_command("${p.dir}/control", "rate ${rate_text(s.rate)}") }
         }
 
-        .CopyNotes => if s.index_of(s.selected) is .Some(i) { s.to_clipboard(notes_markdown(s.meetings[i], s.when(s.meetings[i])), "Notes") }
+        .CopyNotes => if s.index_of(s.selected) is .Some(i) { s.to_clipboard(notes_markdown(s.meetings[i], s.when(s.meetings[i])), "Brief") }
         .CopyTranscript => if s.index_of(s.selected) is .Some(i) { s.to_clipboard(transcript_text(s.meetings[i], 0), "Transcript") }
         .CopyText(text) => s.to_clipboard(text, "Answer")
         .Export => if s.index_of(s.selected) is .Some(i) { s.export(i) }
@@ -1015,13 +1098,14 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         .Vocabulary(v) => { s.settings.vocabulary = v; s.save_settings() }
         .Language(l) => { s.settings.locale = l; s.save_settings() }
         .ToggleLiveNotes => { s.settings.live_notes = !s.settings.live_notes; s.save_settings() }
+        .ToggleVideo => { s.settings.record_video = !s.settings.record_video; s.save_settings() }
         .ToggleAutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.save_settings() }
         .TrackerName { i, text } => if i < s.settings.trackers.len() { s.settings.trackers[i].name = text; s.save_settings() }
         .TrackerWords { i, text } => if i < s.settings.trackers.len() { s.settings.trackers[i].words = text; s.save_settings() }
         .AddTracker => { s.settings.trackers.push(Tracker { name: "New topic", words: "" }); s.save_settings() }
         .RemoveTracker(i) => { let _ = s.settings.trackers.remove(i) catch { NotFound {} => return }; s.save_settings() }
 
-        .Latest => { s.following = true; s.scroll = 0.0 }
+        .Latest => if s.screen is .Live { s.following = true; s.scroll = 0.0 } else { s.reading = true }
         .IgnoreCall => s.call_ignored = true
         .Quit => {
             if s.live is .Some(_) { s.quitting = true; s.stop() } else { s.stop_player(); cmds.quit() }
@@ -1037,6 +1121,9 @@ pub fn title_field() -> ui.Id { main_area().child("meeting").child("head").child
 /// The live transcript, which follows the conversation.
 pub fn live_transcript() -> ui.Id { main_area().child("live").child("body").child("transcript") }
 
+/// The transcript of a finished meeting, which follows the playhead.
+pub fn transcript_lines() -> ui.Id { main_area().child("meeting").child("body").child("written").child("transcript").child("lines") }
+
 fn main_area() -> ui.Id { ui.key("window").child("root").child("main") }
 
 /// Keeps the live transcript on the newest words. Scrolling up lets go, so nobody is yanked away while
@@ -1051,6 +1138,27 @@ pub fn State.follow(mut s: State, mut w: ui.Scene<Msg>) {
         s.scroll = range.most
         w.invalidate()
     }
+}
+
+/// Keeps the line being played in view, a third of the way down. It moves only when that line is about to leave, so
+/// the page holds still while it is read, and lets go when the user scrolls. Returns whether it moved.
+pub fn State.follow_playhead(mut s: State, mut w: ui.Scene<Msg>) -> bool {
+    let id = transcript_lines()
+    let (range, box) = match (w.scroll_range_of(id), w.rect_of(id)) { (.Some(r), .Some(b)) => (r, b), _ => { s.placed = false; s.reading = true; return false } }
+    let from = w.scroll_of(id)
+    if s.placed && (from - std.num.min(s.scroll, range.most)).abs() > 2.0 { s.reading = false }
+    s.scroll = from
+    if !s.reading { return false }
+    let (.Some(i), .Some(at)) = (s.index_of(s.selected), s.position(s.selected)) else { return false }
+    let .Some(n) = s.meetings[i].line_at(at) else { return false }
+    let .Some(line) = w.rect_of(id.child("page").child("l$n")) else { return false }
+    let y = line.y - box.y
+    if s.placed && y > box.h * 0.1 && y + line.h < box.h * 0.75 { return false }
+    s.placed = true
+    s.scroll = std.num.clamp(from + y - box.h / 3.0, 0.0, range.most)
+    let moved = w.eph.scroll_by(id, s.scroll - from, range.most, w.now_ns)
+    if moved { w.invalidate() }
+    moved
 }
 
 fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
@@ -1083,11 +1191,15 @@ fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.
     if s.player.take() is .Some(p) {
         let player = move p
         for e in player.log.next() {
-            match e.t { "play" => { player.at = e.at; player.playing = e.on }, "end" => ended = true, _ => {} }
+            match e.t {
+                "play" => if (s.clock - player.sought) / 1_000_000 > 300 { player.at = e.at; player.playing = e.on; player.started = true }
+                "end" => ended = true
+                _ => {}
+            }
         }
         s.player = .Some(move player)
     }
-    if ended { s.player = .None }
+    if ended { s.player = .None; s.cue = 0 }
 
     let i: u64 = 0
     while i < s.tasks.len() {
@@ -1244,6 +1356,7 @@ fn State.delete(mut s: State) needs { std.sys.Fs, std.sys.Process } {
     s.refresh_search()
     if s.meetings.len() == 0 { s.selected = ""; s.screen = .Home; return }
     s.selected = s.meetings[if i < s.meetings.len() { i } else { i - 1 }].id.clone()
+    s.find_video()
     s.say("Moved to the Trash")
 }
 

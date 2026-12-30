@@ -10,6 +10,16 @@ priv fn demo() -> State {
     State { root: "/r", tools: Tools { helper: "/none", claude: true }, settings: Settings { engine: .Claude, chosen: true, ..Settings.fresh() }, meetings: [move m], selected: "m1", screen: .Meeting, now: 1_798_461_900_000 }
 }
 
+/// The left column of a finished meeting.
+fn written() -> ui.Id { main_area().child("meeting").child("body").child("written") }
+
+fn player() -> ui.Id { main_area().child("meeting").child("body").child("player") }
+
+fn tell(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
 /// Clicks a node in a headless window, then redraws.
 fn click(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, id: ui.Id) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
     assert w.rect_of(id) is .Some(_)
@@ -25,16 +35,16 @@ fn click(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, id: ui.Id) needs
 test "tabs, check boxes and settings respond to clicks and are saved" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
         let s = demo()
-        let w = ui.Scene.open<Msg>(512, 1120.0, 740.0)
+        let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
-        let page = main_area().child("meeting").child("notes").child("page")
-        click(mut w, mut sh, mut s, page.child("actions").index(0).child("box"))
+        let page = written().child("notes").child("page")
+        click(mut w, mut sh, mut s, page.child("todo").child("actions").child("a0").child("box"))
         assert s.meetings[0].notes.actions[0].done
         assert load_meetings("/r").0[0].notes.actions[0].done
 
-        for (key, tab) in [("transcript", Tab.Transcript), ("insights", Tab.Insights), ("ask", Tab.Ask), ("notes", Tab.Notes)] {
-            click(mut w, mut sh, mut s, main_area().child("meeting").child("head").child("tabs").child(key))
+        for (key, tab) in [("outline", Tab.Outline), ("transcript", Tab.Transcript), ("insights", Tab.Insights), ("ask", Tab.Ask), ("notes", Tab.Notes)] {
+            click(mut w, mut sh, mut s, written().child("tabs").child(key))
             assert s.tab == tab
         }
         click(mut w, mut sh, mut s, ui.key("window").child("root").child("side").child("foot").child("settings"))
@@ -52,10 +62,169 @@ test "tabs, check boxes and settings respond to clicks and are saved" {
     }
 }
 
+/// What moving the mouse to the middle of a node and pressing it sends.
+fn press(mut w: ui.Scene<Msg>, mut sh: ui.Window, s: State, id: ui.Id) -> Vec<Msg> {
+    let sent: Vec<Msg> = []
+    let .Some(box) = w.rect_of(id) else { assert false; return sent }
+    let (x, y) = (box.x + box.w / 2.0, box.y + box.h / 2.0)
+    for event in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+        w.input_with(mut sent, event, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+    }
+    sent
+}
+
+test "a statement with a time plays from there, wherever its row is pressed" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.meetings[0].notes.sections.push(Section { title: "Decisions", points: [Point { text: "Nobody said when" }] })
+        let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let page = written().child("notes").child("page")
+        let row = page.child("keys").child("p0")
+        let action = page.child("todo").child("actions").child("a0")
+        for id in [row, row.child("text"), row.child("when"), action, action.child("text")] { assert press(mut w, mut sh, s, id) == [Msg.Seek(5_000)] }
+        assert press(mut w, mut sh, s, row.child("find")) == [Msg.OpenAt { id: "m1", at: 5_000 }]
+        assert press(mut w, mut sh, s, action.child("box")) == [Msg.Check(0)]
+        assert press(mut w, mut sh, s, page.child("s1-points").child("p0")).len() == 0
+    }
+}
+
+test "a time in the notes finds the words said in that second" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.meetings[0].lines[1].start = 5_640
+        s.player = .Some(Player { meeting: "m1", dir: "/r/jobs/1", log: Tail.new("/none"), at: 0 })
+        tell(mut s, .OpenAt { id: "m1", at: 5_000 })
+        assert s.tab == .Transcript && s.position("m1") == .Some(5_640)
+        assert s.meetings[0].line_at(5_640) == .Some(1)
+        tell(mut s, .Seek(3_000))
+        assert s.position("m1") == .Some(3_000)
+    }
+}
+
+test "the transcript opens at the playhead and follows it until the user scrolls away" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.meetings[0].lines = [Line { who: if i % 2 == 0 { .Me } else { .Them }, start: i * 5_000, end: i * 5_000 + 4_000, text: "Line number $i of a long call." } for i in 0..80u64]
+        s.player = .Some(Player { meeting: "m1", dir: "/r/jobs/1", log: Tail.new("/none"), at: 0 })
+        let w = ui.Scene.open<Msg>(4_096, 1320.0, 840.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        assert !s.follow_playhead(mut w)
+
+        tell(mut s, .OpenAt { id: "m1", at: 200_000 })
+        let id = transcript_lines()
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        assert s.follow_playhead(mut w)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let (.Some(box), .Some(line)) = (w.rect_of(id), w.rect_of(id.child("page").child("l40"))) else { assert false; return }
+        assert (line.y - box.y - box.h / 3.0).abs() < 2.0
+        assert !s.follow_playhead(mut w)
+
+        let .Some(range) = w.scroll_range_of(id) else { assert false; return }
+        let _ = w.eph.scroll_by(id, -300.0, range.most, w.now_ns)
+        assert !s.follow_playhead(mut w) && !s.reading
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        click(mut w, mut sh, mut s, written().child("transcript").child("back").child("follow"))
+        assert s.reading && s.follow_playhead(mut w)
+    }
+}
+
+test "a chapter plays from its start, and jumps stop at both ends" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        std.sys.Fs.make_dir_all("/r/jobs/1")?
+        std.sys.write_text("/r/jobs/1/control", "")?
+        s.meetings[0].notes.chapters = [Chapter { at: 0, title: "Hello" }, Chapter { at: 300_000, title: "Launch" }]
+        s.player = .Some(Player { meeting: "m1", dir: "/r/jobs/1", log: Tail.new("/none"), at: 5_000, playing: false })
+        let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        click(mut w, mut sh, mut s, player().child("tracks").child("chapters").child("c1"))
+        assert s.position("m1") == .Some(300_000)
+        assert if s.player is .Some(p) { p.playing } else { false }
+        assert (std.sys.Fs.read_text("/r/jobs/1/control") ?? "") == "seek 300000\nresume\n"
+
+        let controls = player().child("controls").child("move")
+        click(mut w, mut sh, mut s, controls.child("forward"))
+        assert s.position("m1") == .Some(315_000)
+        for _ in 0..30u64 { tell(mut s, .Skip(15_000)) }
+        assert s.position("m1") == .Some(600_000)
+        click(mut w, mut sh, mut s, controls.child("back"))
+        assert s.position("m1") == .Some(585_000)
+        for _ in 0..50u64 { tell(mut s, .Skip(-15_000)) }
+        assert s.position("m1") == .Some(0)
+    }
+}
+
+test "before anything plays, jumping moves where it will start" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        tell(mut s, .Skip(15_000))
+        assert s.position("m1") == .Some(15_000) && s.player is .None
+        tell(mut s, .Hold(90_000))
+        assert s.position("m1") == .Some(90_000)
+        tell(mut s, .LetGo)
+        assert s.position("m1") == .Some(15_000)
+    }
+}
+
+test "arrow keys skip, except while typing" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.tab = .Ask
+        s.ask_draft = "Why"
+        let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let sent: Vec<Msg> = []
+        w.input_with(mut sent, .Key { key: .Right }, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+        assert sent == [Msg.Skip(15_000)]
+        let .Some(box) = w.rect_of(written().child("ask").child("entry").child("box").child("question")) else { assert false; return }
+        for down in [true, false] {
+            let (x, y) = (box.x + 20.0, box.y + 17.0)
+            w.input_with(mut sent, if down { .Down { x, y } } else { .Up { x, y } }, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+        }
+        for _ in 0..5u64 { w.input_with(mut sent, .Key { key: .Left }, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds }) }
+        assert sent.len() == 1
+    }
+}
+
+test "the video has a place only when the meeting has one" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
+        let sh = ui.Window.headless(.Light)
+        tell(mut s, .Open("m1"))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        assert s.video == "" && w.surface(VIDEO_SLOT) is .None
+
+        std.sys.Fs.make_dir_all("/r/meetings/m1")?
+        std.sys.write_text("/r/meetings/m1/video.mp4", "x")?
+        tell(mut s, .Open("m1"))
+        assert s.video == "/r/meetings/m1/video.mp4"
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let .Some(small) = w.surface(VIDEO_SLOT) else { assert false; return }
+        assert (small.rect.w * 9.0 / 16.0 - small.rect.h).abs() < 1.0
+
+        click(mut w, mut sh, mut s, player().child("controls").child("more").child("size"))
+        let .Some(big) = w.surface(VIDEO_SLOT) else { assert false; return }
+        assert big.rect.w > small.rect.w * 1.5 && w.rect_of(written()) is .None
+        tell(mut s, .Show(.Outline))
+        assert !s.is_enlarged() && s.tab == .Outline
+    }
+}
+
 test "renaming focuses the title field" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
         let s = demo()
-        let w = ui.Scene.open<Msg>(512, 1120.0, 740.0)
+        let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
         click(mut w, mut sh, mut s, main_area().child("meeting").child("head").child("title-row").child("name"))
@@ -69,7 +238,7 @@ test "the live transcript follows new words until the user scrolls up" {
     for i in 0..80u64 { long.lines.push(Line { who: if i % 2 == 0 { .Me } else { .Them }, start: i * 5_000, end: i * 5_000 + 4_000, text: "Line number $i of a long call." }) }
     s.live = .Some(Live { meeting: move long, phase: .Recording, log: Tail.new("/none"), heard: 0 })
     s.screen = .Live
-    let w = ui.Scene.open<Msg>(2_048, 1120.0, 740.0)
+    let w = ui.Scene.open<Msg>(2_048, 1320.0, 840.0)
     w.prefer(.Instant)
     let sh = ui.Window.headless(.Light)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
@@ -102,7 +271,7 @@ test "the text cursor is as tall as the text, not the field" {
     let s = demo()
     s.screen = .Settings
     s.pane = .Recording
-    let w = ui.Scene.open<Msg>(512, 1120.0, 740.0)
+    let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
     let sh = ui.Window.headless(.Light)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
     let field = main_area().child("settings-Pane.Recording").child("page").child("options").child("vocab").child("control").child("f")

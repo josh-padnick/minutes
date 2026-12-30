@@ -1,0 +1,12 @@
+/// The native side of the video on a meeting's screen; see `video.m`.
+namespace minutes
+
+/// The room `minutes.view` leaves for the video.
+pub const VIDEO_SLOT: u32 = 1
+
+pub extern service Video {
+    /// Puts the video at `path` over a box in the window, `at` milliseconds in. Meant to be called every turn: it
+    /// changes only what is different. Returns false when macOS cannot play the file.
+    fn show(path: [u8], at: u64, playing: bool, rate: f32, x: f32, y: f32, w: f32, h: f32, radius: f32) -> bool = "minutes_video_show"
+    fn hide() = "minutes_video_hide"
+}
