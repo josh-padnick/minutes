@@ -1,4 +1,8 @@
-# Minutes
+<p align="center">
+  <img src="resources/AppIcon.png" width="160" alt="Minutes app icon: white and orange bars of a conversation on a green tile">
+</p>
+
+<h1 align="center">Minutes</h1>
 
 A Mac app that records your Zoom, Google Meet and other calls, transcribes them on your Mac, and writes the notes. No bot joins the call. Written in [Blood](https://blood-lang.org/), with a small Swift helper for the Apple services that only Swift can reach.
 
