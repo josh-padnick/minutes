@@ -3,7 +3,7 @@
 namespace minutes
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Home, Meeting, Live, Guest, Ask, Settings }
+pub enum Screen { Home, Meeting, Live, Guest, Upcoming, Ask, Settings }
 
 /// The parts of Settings.
 @derive(Copy, Eq, Show)
@@ -40,6 +40,8 @@ pub struct Live {
     heard: u64
     /// Minutes started this by itself when a call began, so it also stops when the call ends.
     from_call: bool = false
+    /// The meeting on the calendar this is, if any.
+    pub booking: str = ""
     talks: Vec<Talk> = []
     /// Zoom's names are out of reach until the user allows Accessibility.
     pub needs_access: bool = false
@@ -74,6 +76,7 @@ pub enum Work {
     Permissions
     /// Shows macOS's question and waits for the answer.
     Allow
+    Calendar
     InstallExtension
     Connect
     Sync
@@ -109,6 +112,12 @@ pub struct State {
     /// The app that is in a call right now, and whether the user waved the offer away.
     pub call: str = ""
     pub call_ignored: bool = false
+    /// The meeting on the calendar that call is, if any.
+    call_booking: str = ""
+    /// Calls on the calendar for the next week, soonest first, and whether it has been read yet.
+    pub bookings: Vec<Booking> = []
+    pub calendar_read: bool = false
+    calendar_at: u64 = 0
     pub note_draft: str = ""
     pub ask_draft: str = ""
     pub chat: Vec<Exchange> = []
@@ -166,6 +175,10 @@ pub enum Msg {
     GuestName(str)
     /// Asks macOS for a permission, or opens System Settings when only that can help.
     Allow(Access)
+    /// Whether to record one meeting on the calendar.
+    RecordBooking { id: str, on: bool }
+    /// Opens the page where the user adds a Google account to their Mac.
+    AddAccount
     InstallExtension
     ZoomAccount(str)
     ZoomClient(str)
@@ -279,6 +292,7 @@ pub fn State.day(s: State, ms: i64) -> str {
     let ago = std.time.days_from_civil(today) - std.time.days_from_civil(then)
     if ago == 0 { return "Today" }
     if ago == 1 { return "Yesterday" }
+    if ago == -1 { return "Tomorrow" }
     let label = "${std.time.weekday_short(std.time.weekday(then))}, ${std.time.month_short(then.month)} ${then.day.to_u64()}"
     if then.year != today.year { label.push(", ${then.year}") }
     label
@@ -439,18 +453,25 @@ fn State.start_recording(mut s: State, from_call: bool, link: str, app: str) nee
     if s.live is .Some(_) { s.screen = .Live; return }
     s.stop_player()
     let title = if app == "Zoom" { "Zoom call" } else if app == "Google Meet" { "Google Meet call" } else if app.len() > 0 { "Call in $app" } else { "New meeting" }
-    let m = Meeting { id: "${s.now}", title, started: s.now, app: app.clone(), attended: link.len() == 0, template: s.settings.template.clone() }
+    let vocabulary = s.settings.vocabulary.clone()
+    let booking = s.booking_for(link, app)
+    if booking is .Some(b) {
+        title = b.name()
+        // The transcriber spells names better when it expects them.
+        for p in b.people { if !p.contains("@") { vocabulary.push(",${p.replace(",", " ")}") } }
+    }
+    let m = Meeting { titled: booking is .Some(_), id: "${s.now}", title, started: s.now, app: app.clone(), attended: link.len() == 0, template: s.settings.template.clone() }
     let dir = meeting_dir(s.root, m.id)
     try {
         // Saved before anything is recorded, so even a crash in the first second leaves a meeting behind.
         save_meeting(s.root, m)?
         std.sys.write_text("$dir/control", "")?
         std.sys.write_text("$dir/events.jsonl", "")?
-        let args: Vec<str> = ["record", "--dir", dir.clone(), "--locale", s.settings.locale.clone(), "--vocabulary", s.settings.vocabulary.clone()]
+        let args: Vec<str> = ["record", "--dir", dir.clone(), "--locale", s.settings.locale.clone(), "--vocabulary", vocabulary]
         if link.len() > 0 { for a in ["--guest", link.clone(), "--guest-name", s.settings.guest_name.clone()] { args.push(a.clone()) } }
         start_helper(s.tools, args)?
     } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("Could not start recording. Check that your disk has space."); return } }
-    s.live = .Some(Live { meeting: move m, log: Tail.new("$dir/events.jsonl"), heard: s.clock, refreshed: s.clock, from_call })
+    s.live = .Some(Live { meeting: move m, log: Tail.new("$dir/events.jsonl"), heard: s.clock, refreshed: s.clock, from_call, booking: if booking is .Some(b) { b.id.clone() } else { "" } })
     s.note_draft = ""
     s.call_ignored = true
     s.following = true
@@ -611,6 +632,10 @@ fn State.finish(mut s: State, move t: Task) needs { std.sys.Fs, std.sys.Process,
             s.tools.my_name = r.me
         }
         .Permissions | .Allow => if ok { s.tools.access = read_grants(std.sys.Fs.read_text("${t.dir}/out") ?? "") }
+        .Calendar => if ok {
+            s.bookings = read_bookings(std.sys.Fs.read_text("${t.dir}/out") ?? "")
+            s.calendar_read = true
+        }
         .InstallExtension => {
             if ok {
                 ui.desktop.reveal_file((std.sys.Fs.read_text("${t.dir}/out") ?? "").trim()) ?? ()
@@ -812,6 +837,7 @@ fn State.refresh_search(mut s: State) { s.found = search(s.meetings, s.query, tr
 
 fn State.go(mut s: State, screen: Screen) {
     if screen is .Settings && !(s.screen is .Settings) { s.before = s.screen }
+    if screen is .Upcoming { s.calendar_at = 0; s.checked = 0 }
     s.screen = screen
 }
 
@@ -841,6 +867,8 @@ priv fn file_name(title: str) -> str {
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
     match move msg {
         .Tick => s.tick(mut cmds)
+        .RecordBooking { id, on } => s.pick_booking(id, on)
+        .AddAccount => s.run(.Quiet, "", ["/usr/bin/open", "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension"])
         .GoSettings(pane) => { s.pane = pane; s.go(.Settings); s.checked = 0 }
         .LeaveSettings => s.go(match s.before {
             .Live if s.live is .None => if s.selected.len() > 0 { .Meeting } else { .Home }
@@ -1033,11 +1061,13 @@ fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.
     s.refresh_bullets()
     s.watch_calls()
     s.sync_zoom()
+    s.sync_calendar()
     // Permissions are granted in another app, so keep looking while their status is on screen.
-    if s.screen is .Settings && s.pane is .Names | .Permissions && (s.clock - s.checked) / SECOND >= 2 {
+    let watching = (s.screen is .Settings && s.pane is .Names | .Permissions) || (s.screen is .Upcoming && !(s.tools.access.calendar is .Granted))
+    if watching && (s.clock - s.checked) / SECOND >= 2 {
         s.checked = s.clock
         s.check_access()
-        if s.pane is .Names && !s.tools.extension && !s.is_running(.Names) { s.run(.Names, "", [s.tools.helper.clone(), "names"]) }
+        if s.screen is .Settings && s.pane is .Names && !s.tools.extension && !s.is_running(.Names) { s.run(.Names, "", [s.tools.helper.clone(), "names"]) }
     }
 
     let ended = false
@@ -1057,6 +1087,59 @@ fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.
         let t = s.tasks.remove(i) catch { NotFound {} => break }
         s.finish(move t)
     }
+}
+
+/// Reads the calendar every few minutes, and at once when it is first allowed or the user looks at it.
+fn State.sync_calendar(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    if !(s.tools.access.calendar is .Granted) { s.bookings = []; s.calendar_read = false; s.calendar_at = 0; return }
+    if s.is_running(.Calendar) || (s.calendar_at > 0 && (s.clock - s.calendar_at) / SECOND < 300) { return }
+    s.calendar_at = s.clock
+    s.run(.Calendar, "", [s.tools.helper.clone(), "calendar", "--days", "7"])
+}
+
+fn State.booking_index(s: State, id: str) -> Option<u64> {
+    for i in 0..s.bookings.len() { if s.bookings[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The meeting on the calendar the call going on right now is.
+pub fn State.called(s: State) -> Option<Booking> {
+    let .Some(i) = s.booking_index(s.call_booking) else { return .None }
+    .Some(s.bookings[i].clone())
+}
+
+/// The meeting a new recording is of: the one a guest was sent to, or the one happening now.
+fn State.booking_for(s: State, link: str, app: str) -> Option<Booking> {
+    if link.len() > 0 {
+        for b in s.bookings { if b.link == link && s.now >= b.start - EARLY && s.now < b.end { return .Some(b.clone()) } }
+        return .None
+    }
+    if s.called() is .Some(b) { return .Some(b) }
+    let .Some(i) = match_booking(s.bookings, s.settings, app, s.now, EARLY) else { return .None }
+    .Some(s.bookings[i].clone())
+}
+
+/// Catches what the start of a call misses: a meeting switched on while the user is already in it, one joined long
+/// before it starts, and the next of two meetings held in the same call.
+fn State.follow_calendar(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    if s.call.len() == 0 || s.live is .Some(_) { return }
+    let over = if s.called() is .Some(b) { b.end <= s.now } else { true }
+    if over {
+        let .Some(i) = match_booking(s.bookings, s.settings, s.call, s.now, 0) else { return }
+        if s.bookings[i].id == s.call_booking { return }
+        s.call_booking = s.bookings[i].id.clone()
+        s.call_ignored = s.settings.pick(s.call_booking) is .Some(false)
+    }
+    if !s.call_ignored && s.called() is .Some(b) && s.settings.will_record(b) { s.record(true) }
+}
+
+fn State.pick_booking(mut s: State, id: str, on: bool) needs { std.sys.Fs } {
+    let .Some(i) = s.booking_index(id) else { return }
+    let (now, end) = (s.now, s.bookings[i].end)
+    s.settings.picks.retain { p => p.id != id && p.end > now }
+    s.settings.picks.push(Pick { id: id.clone(), record: on, end })
+    s.save_settings()
+    if s.call_booking == id { s.call_ignored = !on }
 }
 
 fn State.check_access(mut s: State) needs { std.sys.Fs, std.sys.Process } {
@@ -1093,20 +1176,29 @@ fn State.watch_calls(mut s: State) needs { std.sys.Fs, std.sys.Process, ui.deskt
     }
     if move changed is .Some(app) && app != s.call {
         s.call = app
+        s.call_booking = ""
         s.call_ignored = s.live is .Some(_)
         if s.call.len() > 0 && s.live is .None {
-            if s.settings.auto_record {
+            let booked = match_booking(s.bookings, s.settings, s.call, s.now, EARLY)
+            let wanted = s.settings.auto_record
+            let title = "On a call in ${s.call}?"
+            if booked is .Some(i) {
+                s.call_booking = s.bookings[i].id.clone()
+                s.call_ignored = s.settings.pick(s.call_booking) is .Some(false)
+                wanted = s.settings.will_record(s.bookings[i])
+                title = "Record ${s.bookings[i].name()}?"
+            }
+            if wanted {
                 s.record(true)
-            } else {
-                ui.desktop.notify(ui.desktop.Notification {
-                    title: "On a call in ${s.call}?", body: "Click to record and take notes.", identifier: .Some("call")
-                }) ?? ()
+            } else if !s.call_ignored {
+                ui.desktop.notify(ui.desktop.Notification { title, body: "Click to record and take notes.", identifier: .Some("call") }) ?? ()
             }
         } else if s.call.len() == 0 {
             ui.desktop.dismiss_notification("call") ?? ()
             if s.live is .Some(l) && l.from_call { s.stop() }
         }
     }
+    s.follow_calendar()
     if (ui.desktop.poll_notification_click() ?? .None) is .Some(id) && id == "call" && s.live is .None { s.record(false) }
 }
 

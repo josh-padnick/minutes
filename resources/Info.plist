@@ -15,6 +15,7 @@
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSMicrophoneUsageDescription</key><string>Minutes records your side of the meeting and transcribes it on this Mac.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>Minutes records the other people on the call and transcribes them on this Mac.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>Minutes shows your upcoming calls, records the ones you choose, and names recordings after them. It never changes your calendar.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>Minutes transcribes your meetings on this Mac.</string>
 </dict>
 </plist>

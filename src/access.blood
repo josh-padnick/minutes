@@ -2,7 +2,7 @@
 namespace minutes
 
 @derive(Copy, Eq, Show)
-pub enum Access { Microphone, SystemAudio, Accessibility, Notifications }
+pub enum Access { Microphone, SystemAudio, Accessibility, Notifications, Calendar }
 
 /// `Ask` means macOS will show its question. After `Denied`, only System Settings can change the answer. With `Add`,
 /// macOS never asks: the user adds Minutes in System Settings.
@@ -15,10 +15,11 @@ pub struct Grants {
     pub audio: Grant = .Unknown
     pub accessibility: Grant = .Unknown
     pub notifications: Grant = .Unknown
+    pub calendar: Grant = .Unknown
 }
 
 pub fn Grants.of(g: Grants, a: Access) -> Grant {
-    match a { .Microphone => g.microphone, .SystemAudio => g.audio, .Accessibility => g.accessibility, .Notifications => g.notifications }
+    match a { .Microphone => g.microphone, .SystemAudio => g.audio, .Accessibility => g.accessibility, .Notifications => g.notifications, .Calendar => g.calendar }
 }
 
 /// Whether a recording gets both sides of a call.
@@ -29,7 +30,7 @@ pub fn Grants.is_blocked(g: Grants) -> bool { g.microphone is .Denied || g.audio
 
 /// The helper's word for a permission.
 pub fn Access.word(a: Access) -> str {
-    match a { .Microphone => "microphone", .SystemAudio => "audio", .Accessibility => "accessibility", .Notifications => "notifications" }
+    match a { .Microphone => "microphone", .SystemAudio => "audio", .Accessibility => "accessibility", .Notifications => "notifications", .Calendar => "calendar" }
 }
 
 /// Where System Settings keeps it.
@@ -39,11 +40,12 @@ pub fn Access.address(a: Access) -> str {
         .Microphone => "${privacy}Microphone"
         .SystemAudio => "${privacy}ScreenCapture"
         .Accessibility => "${privacy}Accessibility"
+        .Calendar => "${privacy}Calendars"
         .Notifications => "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.joshpadnick.minutes"
     }
 }
 
-@derive(std.Json) priv struct GrantWords { microphone: str = "", audio: str = "", accessibility: str = "", notifications: str = "" }
+@derive(std.Json) priv struct GrantWords { microphone: str = "", audio: str = "", accessibility: str = "", notifications: str = "", calendar: str = "" }
 
 priv fn grant(word: str) -> Grant {
     match word { "granted" => .Granted, "denied" => .Denied, "ask" => .Ask, "add" => .Add, _ => .Unknown }
@@ -52,5 +54,5 @@ priv fn grant(word: str) -> Grant {
 /// Reads what the helper printed. Anything unreadable is `Unknown`, never `Granted`.
 pub fn read_grants(out: str) -> Grants {
     let w = std.json.decode<GrantWords>(out) ?? GrantWords {}
-    Grants { microphone: grant(w.microphone), audio: grant(w.audio), accessibility: grant(w.accessibility), notifications: grant(w.notifications) }
+    Grants { microphone: grant(w.microphone), audio: grant(w.audio), accessibility: grant(w.accessibility), notifications: grant(w.notifications), calendar: grant(w.calendar) }
 }

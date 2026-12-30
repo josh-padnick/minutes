@@ -21,6 +21,22 @@ priv fn stage(mut s: minutes.State, show: str) {
         "settings-permissions-new" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Ask, accessibility: .Ask, notifications: .Ask } }
         "settings-permissions-off" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Denied, accessibility: .Denied, notifications: .Ask } }
         "settings-permissions-add" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Granted, accessibility: .Add, notifications: .Granted } }
+        "upcoming" | "upcoming-side" => {
+            let at = (s.now / 3_600_000 + 1) * 3_600_000
+            s.tools.access.calendar = .Granted
+            s.calendar_read = true
+            s.bookings = [
+                minutes.Booking { id: "a", title: "Pilot review with Northwind", start: at, end: at + 1_800_000, people: ["Priya Shah", "Marcus Lee", "Dana Cole", "Wei Chen"], app: "Zoom" }
+                minutes.Booking { id: "b", title: "1:1 with Ana", start: at + 3_600_000, end: at + 5_400_000, people: ["Ana Ruiz"], app: "Google Meet" }
+                minutes.Booking { id: "c", title: "Quarterly planning for the platform team and everyone it works with", start: at + 86_400_000, end: at + 91_800_000, people: ["Sam Ortiz", "Lee Park"], app: "Teams" }
+                minutes.Booking { id: "d", title: "Design crit", start: at + 90_000_000, end: at + 92_700_000, app: "Google Meet" }
+            ]
+            s.settings.auto_record = true
+            s.settings.picks = [minutes.Pick { id: "b", record: false, end: at + 5_400_000 }]
+            if show == "upcoming" { s.screen = .Upcoming }
+        }
+        "upcoming-ask" => { s.tools.access.calendar = .Ask; s.screen = .Upcoming }
+        "upcoming-none" => { s.tools.access.calendar = .Granted; s.calendar_read = true; s.screen = .Upcoming }
         "blocked" => s.tools.access = minutes.Grants { microphone: .Denied, audio: .Granted }
         "settings-zoom" => { s.screen = .Settings; s.pane = .Zoom }
         "settings-topics" => { s.screen = .Settings; s.pane = .Topics }

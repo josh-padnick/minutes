@@ -1,0 +1,114 @@
+/// Calls on the calendar for the week ahead, and which of them will be recorded.
+namespace minutes.view
+
+/// The next calls in the coming hours, above the meetings already recorded.
+fn coming_up(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let shown: u64 = 0
+    for b in s.bookings {
+        if shown == 2 || b.end <= s.now || b.start - s.now > 12 * 3_600_000 { continue }
+        if shown == 0 { heading(mut v, "coming-up", "Coming up", k) }
+        let on = s.settings.will_record(b)
+        let detail = "${s.time(b.start)} · ${if is_recording(s, b) { "Recording now" } else if on { "Will record" } else { "Won't record" }}"
+        v.col("b$shown", ui.Box { h: minutes.look.pt(50.0), gap: 3.0, justify: .Center, style: item_style(false, k, mut v) }) { mut v =>
+            v.on_click(.Go(.Upcoming))
+            v.describe_click_label("${b.name()}, $detail")
+            minutes.look.one_line(mut v, "title", b.name(), 13.0, ui.FACE_MEDIUM, k.ink, SIDE - 40.0)
+            v.row("detail", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if on { record_dot(mut v, k) }
+                minutes.look.write(mut v, "t", detail, 11.5, ui.FACE_REGULAR, k.muted)
+            }
+        }
+        shown += 1
+    }
+}
+
+fn is_recording(s: minutes.State, b: minutes.Booking) -> bool { if s.live is .Some(l) { l.booking == b.id } else { false } }
+
+fn record_dot(mut v: ui.View<minutes.Msg>, k: minutes.look.Look) {
+    v.rect("dot", ui.Box { w: minutes.look.pt(7.0), h: minutes.look.pt(7.0), style: v.style(ui.Style { radius: 3.5, bg: .Some(k.red) }) })
+}
+
+fn upcoming(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    match s.tools.access.calendar {
+        .Granted => {}
+        .Denied => {
+            minutes.look.blank(mut v, "off", "calendar", "Minutes can't see your calendar", "Give Minutes full access in the Calendars list, and your upcoming calls will appear here.", k) { mut v =>
+                minutes.look.button(mut v, "open", "Open System Settings", "", .Primary, k, .Allow(.Calendar))
+            }
+            return
+        }
+        _ => {
+            minutes.look.blank(mut v, "ask", "calendar", "See what's coming up", "Minutes reads the calendars on this Mac, including Google Calendar once your account is added, and shows which calls it will record. It never changes them.", k) { mut v =>
+                minutes.look.button(mut v, "allow", "Connect calendar", "", .Primary, k, .Allow(.Calendar))
+                minutes.look.button(mut v, "google", "Add a Google account to this Mac", "", .Plain, k, .AddAccount)
+            }
+            return
+        }
+    }
+    let ahead: Vec<minutes.Booking> = [b.clone() for b in s.bookings if b.end > s.now]
+    if ahead.len() == 0 {
+        minutes.look.blank(mut v, "none", "calendar", if s.calendar_read { "No calls this week" } else { "Reading your calendar…" }, if s.calendar_read { "Meetings with a Zoom, Google Meet or Teams link show up here. If yours are in Google Calendar, add that account to this Mac and turn on Calendars for it." } else { "" }, k) { mut v =>
+            if s.calendar_read { minutes.look.button(mut v, "google", "Add a Google account", "", .Soft, k, .AddAccount) }
+        }
+        return
+    }
+    let recording: u64 = 0
+    for b in ahead { if s.settings.will_record(b) { recording += 1 } }
+    v.scroll("upcoming", ui.Box { h: .Fill, pad: ui.Insets { left: 34.0, right: 34.0, top: 24.0, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { max_w: 680.0, gap: 10.0 }) { mut v =>
+            minutes.look.write(mut v, "title", "Upcoming", 20.0, ui.FACE_SEMIBOLD, k.ink)
+            v.describe_heading()
+            let count = if recording == 0 { "None of these will be recorded." } else if recording == ahead.len() { "All of these will be recorded." } else { "$recording of ${ahead.len()} will be recorded." }
+            minutes.look.write(mut v, "about", "$count Recording starts when you join the call, as long as Minutes is open. Let people know.", 13.5, ui.FACE_REGULAR, k.muted, 20.0)
+            v.spacer("g", .Fill, minutes.look.pt(2.0))
+            group(mut v, "all", k) { mut v =>
+                row(mut v, "auto", "Record every call", "Even ones not on your calendar. Your choices below win.", k) { mut v => minutes.look.toggle(mut v, "s", "Record every call", s.settings.auto_record, k, .ToggleAutoRecord) }
+            }
+            let at: u64 = 0
+            while at < ahead.len() {
+                let day = s.day(ahead[at].start)
+                let first = at
+                while at < ahead.len() && s.day(ahead[at].start) == day { at += 1 }
+                section(mut v, "day-$day", day, k)
+                group(mut v, "calls-$day", k) { mut v =>
+                    for i in first..at {
+                        if i > first { minutes.look.rule(mut v, "r$i", k) }
+                        booking_row(s, ahead[i], k, mut v)
+                    }
+                }
+            }
+            v.row("google", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                minutes.look.write(mut v, "t", "Missing meetings from Google Calendar?", 12.5, ui.FACE_REGULAR, k.muted)
+                minutes.look.button(mut v, "add", "Add that account to this Mac", "", .Plain, k, .AddAccount)
+            }
+        }
+    }
+}
+
+fn booking_row(s: minutes.State, b: minutes.Booking, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let on = s.settings.will_record(b)
+    let live = is_recording(s, b)
+    v.row("b-${b.id}", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        v.col("when", ui.Box { w: minutes.look.pt(70.0), gap: 2.0 }) { mut v =>
+            minutes.look.write(mut v, "start", s.time(b.start), 13.0, ui.FACE_MEDIUM, k.ink)
+            minutes.look.write(mut v, "long", minutes.span(std.num.max(b.end - b.start, 0).to_u64()), 12.0, ui.FACE_REGULAR, k.muted)
+        }
+        v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            minutes.look.one_line(mut v, "name", b.name(), 13.5, ui.FACE_MEDIUM, k.ink, 330.0)
+            minutes.look.one_line(mut v, "who", "${b.app}${guests(b)}", 12.0, ui.FACE_REGULAR, k.muted, 330.0)
+        }
+        v.row("state", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            if on || live { record_dot(mut v, k) }
+            minutes.look.write(mut v, "t", if live { "Recording now" } else if on { "Will record" } else { "Won't record" }, 12.5, ui.FACE_MEDIUM, if on || live { k.ink } else { k.muted })
+        }
+        minutes.look.toggle(mut v, "s", "Record ${b.name()}", on, k, .RecordBooking { id: b.id.clone(), on: !on })
+    }
+}
+
+/// ` · Ana, Ben and 2 more`
+fn guests(b: minutes.Booking) -> str {
+    let n = b.people.len()
+    if n == 0 { return "" }
+    let first = if n == 1 { b.people[0].clone() } else { "${b.people[0]}, ${b.people[1]}" }
+    if n > 2 { " · $first and ${n - 2} more" } else { " · $first" }
+}

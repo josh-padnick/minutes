@@ -1,0 +1,107 @@
+/// The calendar: which events are calls, which get recorded, and how a call finds its meeting.
+namespace minutes
+
+const NOW: i64 = 1_798_461_900_000
+
+priv fn at(minutes: i64) -> i64 { NOW + minutes * MINUTE }
+
+priv fn zoom(id: str, start: i64, end: i64) -> Booking { Booking { id: id.clone(), title: "Meeting $id", start: at(start), end: at(end), app: "Zoom", people: ["Ana Ruiz", "x@y.com"] } }
+
+priv fn ready(bookings: Vec<Booking>, auto: bool) -> State {
+    State { root: "/r", tools: Tools { helper: "/none", access: Grants { calendar: .Granted } }, settings: Settings { auto_record: auto }, bookings: bookings.clone(), now: NOW }
+}
+
+/// Tells the app a call began or ended, as the helper would.
+priv fn call(mut s: State, app: str) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    std.sys.write_text("/calls", "{\"t\":\"call\",\"app\":\"$app\"}\n") ?? ()
+    s.watch = .Some(Tail.new("/calls"))
+    s.watch_calls()
+}
+
+test "only events with a call link are kept, once each and in order" {
+    let b = read_bookings("[{\"id\":\"2\",\"title\":\"Crit\",\"start\":20,\"end\":30,\"people\":[],\"text\":\"<a href=\\\"https://meet.google.com/abc-defg-hij\\\">Join</a>\"},{\"id\":\"1\",\"title\":\"Sync\",\"start\":10,\"end\":20,\"people\":[\"Ana\"],\"text\":\"https://us02web.zoom.us/j/86912345678?pwd=a\"},{\"id\":\"9\",\"title\":\"Sync\",\"start\":10,\"end\":20,\"people\":[],\"text\":\"https://us02web.zoom.us/j/86912345678?pwd=a\"},{\"id\":\"3\",\"title\":\"Lunch\",\"start\":15,\"end\":20,\"people\":[],\"text\":\"Cafe\"},{\"id\":\"4\",\"title\":\"\",\"start\":40,\"end\":50,\"people\":[],\"text\":\"https://teams.microsoft.com/l/meetup-join/x\"}]")
+    assert [x.id.clone() for x in b] == ["1", "2", "4"]
+    assert b[0].app == "Zoom" && b[1].app == "Google Meet" && b[2].app == "Teams"
+    assert b[1].link == "https://meet.google.com/abc-defg-hij" && b[2].name() == "Untitled meeting"
+    assert read_bookings("nonsense").len() == 0
+}
+
+test "a call is matched with the meeting it is closest to" {
+    let list = [zoom("a", -30, 5), zoom("b", 5, 35)]
+    let s = Settings {}
+    // Five minutes before the second meeting, a new call is more likely that one.
+    assert match_booking(list, s, "Zoom", NOW, EARLY) == .Some(1)
+    assert match_booking(list, s, "Zoom", NOW, 0) == .Some(0)
+    assert match_booking(list, s, "Chrome", NOW, EARLY) == .Some(1)
+    assert match_booking(list, s, "Teams", NOW, EARLY) == .None
+    assert match_booking(list, s, "Zoom", at(35), EARLY) == .None
+    // Two at once: the one that will be recorded.
+    let picked = Settings { picks: [Pick { id: "d", record: true, end: at(30) }] }
+    assert match_booking([zoom("c", 0, 30), zoom("d", 0, 30)], picked, "Zoom", NOW, EARLY) == .Some(1)
+}
+
+test "a meeting switched on is recorded under its own name when the call starts" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = ready([zoom("a", 2, 30)], false)
+        s.pick_booking("a", true)
+        assert load_settings("/r").will_record(s.bookings[0])
+        call(mut s, "Zoom")
+        let .Some(l) = s.live else { assert false; return }
+        assert l.meeting.title == "Meeting a" && l.meeting.titled && l.booking == "a" && l.from_call
+    }
+}
+
+test "a meeting switched off is left alone even when every call is recorded" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = ready([zoom("a", 0, 30), zoom("b", 30, 60)], true)
+        s.pick_booking("a", false)
+        call(mut s, "Zoom")
+        assert s.live is .None && s.call_ignored
+        s.now = at(31)
+        s.follow_calendar()
+        // The next meeting in the same call is recorded, because only the first was switched off.
+        let .Some(l) = s.live else { assert false; return }
+        assert l.booking == "b"
+    }
+}
+
+test "switching a meeting on during its call starts recording, and stopping is final" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = ready([zoom("a", 0, 30)], false)
+        call(mut s, "Zoom")
+        assert s.live is .None && !s.call_ignored
+        s.follow_calendar()
+        assert s.live is .None
+        s.pick_booking("a", true)
+        s.follow_calendar()
+        assert s.live is .Some(_)
+        s.live = .None
+        s.follow_calendar()
+        assert s.live is .None
+    }
+}
+
+test "calls that are not on the calendar follow the setting" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = ready([], true)
+        call(mut s, "Zoom")
+        let .Some(l) = s.live else { assert false; return }
+        assert l.meeting.title == "Zoom call" && !l.meeting.titled && l.booking == ""
+        let quiet = ready([zoom("a", 60, 90)], false)
+        call(mut quiet, "Zoom")
+        assert quiet.live is .None && quiet.called() is .None
+    }
+}
+
+test "the switch beside an upcoming meeting changes only that meeting" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = ready([zoom("a", 5, 30), zoom("b", 45, 60)], true)
+        s.screen = .Upcoming
+        let w = ui.Scene.open<Msg>(1_024, 1120.0, 740.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let day = s.day(s.bookings[0].start)
+        click(mut w, mut sh, mut s, main_area().child("upcoming").child("page").child("calls-$day").child("b-a").child("s"))
+        assert !s.settings.will_record(s.bookings[0]) && s.settings.will_record(s.bookings[1])
+    }
+}

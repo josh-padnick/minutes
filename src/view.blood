@@ -21,6 +21,7 @@ pub fn draw(s: minutes.State, mut v: ui.View<minutes.Msg>) {
                     .Ask => ask_all(s, k, mut v)
                     .Settings => settings(s, k, mut v)
                     .Guest => guest(s, k, mut v)
+                    .Upcoming => upcoming(s, k, mut v)
                 }
             }
         }
@@ -62,7 +63,7 @@ fn call_banner(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Ms
     let st = v.style(ui.Style { bg: .Some(k.tint(k.accent, 0.10)), pad: ui.Insets { left: 24.0, right: 16.0, top: 10.0, bottom: 10.0 } })
     v.row("call", ui.Box { align: .Center, gap: 10.0, style: st }) { mut v =>
         minutes.look.icon(mut v, "icon", "phone.fill", 13.0, k.accent)
-        minutes.look.write(mut v, "t", "You're on a call in ${s.call}.", 13.5, ui.FACE_MEDIUM, k.ink)
+        minutes.look.one_line(mut v, "t", if s.called() is .Some(b) { "You're in ${b.name()}." } else { "You're on a call in ${s.call}." }, 13.5, ui.FACE_MEDIUM, k.ink, v.width() - SIDE - 280.0)
         v.space()
         minutes.look.button(mut v, "no", "Not now", "", .Plain, k, .IgnoreCall)
         minutes.look.button(mut v, "yes", "Record", "", .Primary, k, .Record)
@@ -80,10 +81,11 @@ fn sidebar(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) 
             minutes.look.field(mut v, "search", "Search everything said", s.query, k) { move q => .Search(move q) }
         }
         v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 12.0 } }) { mut v =>
-            if s.query.trim().len() > 0 { results(s, k, mut v) } else { recent(s, k, mut v) }
+            if s.query.trim().len() > 0 { results(s, k, mut v) } else { coming_up(s, k, mut v); recent(s, k, mut v) }
         }
         minutes.look.rule(mut v, "rule", k)
         v.col("foot", ui.Box { gap: 1.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            nav(mut v, "upcoming", "Upcoming", "calendar", s.screen is .Upcoming, k, .Go(.Upcoming))
             nav(mut v, "ask", "Ask your meetings", "sparkles", s.screen is .Ask, k, .Go(.Ask))
             if s.tools.access.is_blocked() {
                 nav(mut v, "fix", "Fix permissions", "exclamationmark.triangle.fill", false, k, .GoSettings(.Permissions), true)

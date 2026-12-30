@@ -144,6 +144,8 @@ fn permissions_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minut
             "Puts names on the people talking in Zoom. Press + and pick Minutes under Recently Requested. Click Choose Apps, then choose only Zoom, set to At Any Time."
         } else { "Switch on Minutes in the Accessibility list. If it is already on, remove it with the minus button, then come back here." }, k, mut v)
         minutes.look.rule(mut v, "r1", k)
+        access_row(s, .Calendar, "Calendar", "Shows upcoming calls and names recordings.", "Give Minutes full access in the Calendars list.", k, mut v)
+        minutes.look.rule(mut v, "r2", k)
         access_row(s, .Notifications, "Notifications", "Offers to record when a call starts.", "Allow notifications for Minutes, and choose Banners or Alerts.", k, mut v)
     }
 }

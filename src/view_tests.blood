@@ -11,7 +11,7 @@ priv fn demo() -> State {
 }
 
 /// Clicks a node in a headless window, then redraws.
-priv fn click(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, id: ui.Id) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+fn click(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, id: ui.Id) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
     assert w.rect_of(id) is .Some(_)
     let sent: Vec<Msg> = []
     w.input_with(mut sent, .Activate { id }, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })

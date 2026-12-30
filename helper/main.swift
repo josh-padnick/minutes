@@ -78,6 +78,10 @@ do {
         for permission in Permission.allCases { states[permission.rawValue] = await permission.state().rawValue }
         json(states)
 
+    case "calendar":
+        let events = Agenda.upcoming(days: Int(options.require("days")) ?? 7)
+        print(String(decoding: try JSONSerialization.data(withJSONObject: events), as: UTF8.self))
+
     case "install-extension":
         print(try installExtension(from: resource("extension")).path)
 
