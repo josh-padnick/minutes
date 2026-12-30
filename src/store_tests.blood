@@ -1,0 +1,86 @@
+namespace minutes
+
+test "a meeting survives saving and loading" {
+    provide { std.sys.MemFs } {
+        let m = Meeting { id: "a", title: "Pilot \"quoted\" é", started: 7, lines: [Line { who: .Them, start: 1, end: 2, text: "hi" }], notes: parse_notes("# T\n## Key points\n- x [0:10]") }
+        save_meeting("/r", m)?
+        save_meeting("/r", Meeting { id: "b", title: "Later", started: 9 })?
+        let (all, cut) = load_meetings("/r")
+        assert all.len() == 2 && all[0].id == "b" && all[1] == m
+        assert cut.len() == 0
+    }
+}
+
+test "older files without newer fields still load" {
+    let m = std.json.decode<Meeting>("{\"id\":\"a\",\"title\":\"T\",\"started\":1}")?
+    assert m.them == "Them" && m.lines.len() == 0
+}
+
+test "a recording cut short is rebuilt from its log" {
+    provide { std.sys.MemFs } {
+        save_meeting("/r", Meeting { id: "a", title: "Call", started: 7 })?
+        std.sys.write_text("/r/meetings/a/events.jsonl", "{\"t\":\"state\",\"state\":\"recording\"}\n{\"t\":\"final\",\"who\":\"them\",\"a\":100,\"b\":900,\"text\":\"Hello\"}\n{\"t\":\"level\",\"me\":3,\"them\":4,\"at\":5000}\n{\"t\":\"fin")?
+        let (all, cut) = load_meetings("/r")
+        assert cut == ["a"]
+        assert all[0].lines.len() == 1 && all[0].lines[0].text == "Hello"
+        assert all[0].duration == 5_000
+    }
+}
+
+test "tail returns only new complete lines" {
+    provide { std.sys.MemFs } {
+        let t = Tail.new("/log")
+        assert t.next().len() == 0
+        std.sys.write_text("/log", "{\"t\":\"a\"}\n{\"t\":")?
+        let first = t.next()
+        assert first.len() == 1 && first[0].t == "a"
+        send_command("/log", "\"b\"}")
+        let second = t.next()
+        assert second.len() == 1 && second[0].t == "b"
+        assert t.next().len() == 0
+    }
+}
+
+test "settings start private and round-trip" {
+    provide { std.sys.MemFs } {
+        let s = load_settings("/r")
+        assert s.engine == .Apple && !s.chosen && s.trackers.len() == 3
+        s.engine = .Claude
+        save_settings("/r", s)?
+        assert load_settings("/r") == s
+    }
+}
+
+test "engines never receive API keys or tools" {
+    let t = Tools { helper: "/h", path: "/p" }
+    let s = Settings { engine: .Claude }
+    let claude = std.text.join(engine_command(s, t, "SYS", "/d"), "|")
+    assert claude.contains("-u|ANTHROPIC_API_KEY") && claude.contains("--tools||") && claude.contains("PATH=/p")
+    s.engine = .ChatGpt
+    let codex = std.text.join(engine_command(s, t, "SYS", "/d"), "|")
+    assert codex.contains("-u|OPENAI_API_KEY") && codex.contains("--disable|shell_tool") && codex.contains("-s|read-only")
+}
+
+test "failures explain what to do" {
+    assert explain(.Claude, "Invalid API key · Please run /login").starts_with("Claude is signed out")
+    assert explain(.Local, "curl: (7) Failed to connect to localhost").contains("Start Ollama")
+    assert explain(.ChatGpt, "warn\nboom\n") == "ChatGPT: boom"
+    assert explain(.Apple, "") == "Apple on-device stopped without an answer."
+}
+
+test "jobs run detached and report how they ended" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("minutes")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let good = tmp.join("good job")?
+        start_job(good, "hello $$HOME", ["/bin/cat"])?
+        let bad = tmp.join("bad")?
+        start_job(bad, "", ["/usr/bin/false"])?
+        for _ in 0..200u64 {
+            if !(job_state(good) is .Running) && !(job_state(bad) is .Running) { break }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        assert job_state(good) is .Ok && job_state(bad) is .Failed
+        assert std.sys.Fs.read_text("$good/out")? == "hello $$HOME"
+    }
+}

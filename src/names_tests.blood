@@ -1,0 +1,111 @@
+namespace minutes
+
+priv fn them(start: u64, end: u64, text: str) -> Line { Line { who: .Them, start, end, text: text.clone() } }
+
+test "lines take the name of whoever talked most, allowing for the marker's lag" {
+    let m = Meeting { id: "", title: "", started: 0, people: ["Ana", "Ben"], lines: [
+        them(0, 3_000, "one"), Line { who: .Me, start: 3_100, end: 4_000, text: "mine" }, them(4_000, 6_000, "two"), them(20_000, 21_000, "far")
+    ] }
+    let talks = [Talk { person: 0, start: 400, end: 3_300 }, Talk { person: 1, start: 4_600, end: 6_200 }]
+    name_lines(mut m, talks, 0)
+    assert m.lines[0].person == .Some(0) && m.lines[1].person == .None && m.lines[2].person == .Some(1)
+    assert m.lines[3].person == .None
+    assert m.speaker(m.lines[0]) == "Ana" && m.speaker(m.lines[1]) == "You" && m.speaker(m.lines[3]) == "Them"
+    assert talk_time(m) == [3_000, 2_000, 1_000]
+}
+
+test "with one other person, everything they said is theirs" {
+    let m = Meeting { id: "", title: "", started: 0, people: ["Ana"], lines: [them(0, 1_000, "hi")] }
+    name_lines(mut m, [], 0)
+    assert m.lines[0].person == .Some(0)
+}
+
+test "names survive a crash" {
+    let m = Meeting { id: "", title: "", started: 0 }
+    recover(mut m, [
+        Event { t: "people", names: ["Ana", "Ben"] }
+        Event { t: "final", who: "them", a: 0, b: 2_000, text: "Hello" }
+        Event { t: "talk", name: "Ben", a: 300, b: 2_100 }
+    ])
+    assert m.speaker(m.lines[0]) == "Ben"
+}
+
+test "the transcript breaks when the voice changes" {
+    let m = Meeting { id: "", title: "", started: 0, people: ["Ana", "Ben"], lines: [
+        Line { person: .Some(0), ..them(0, 1_000, "One.") }, Line { person: .Some(0), ..them(1_000, 2_000, "Two.") }, Line { person: .Some(1), ..them(2_000, 3_000, "Three.") }
+    ] }
+    assert transcript_text(m, 0) == "[0:00] Ana: One. Two.\n[0:02] Ben: Three."
+}
+
+const VTT: str = "WEBVTT\r\n\r\n1\r\n00:00:01.500 --> 00:00:04.000\r\nJosh P: Shall we launch the pilot on Friday?\r\n\r\n2\r\n00:00:04.500 --> 00:00:07.000\r\nAna Ruiz: Yes, Friday works well for our team.\r\nI'll tell them today.\r\n\r\n3\r\n00:00:07.500 --> 00:00:09.250\r\nBen Okafor: Note: legal still needs to sign.\r\n"
+
+test "Zoom transcripts give names, times and joined lines" {
+    let cues = parse_vtt(VTT)
+    assert cues.len() == 3
+    assert cues[1] == Cue { start: 4_500, end: 7_000, name: "Ana Ruiz", text: "Yes, Friday works well for our team. I'll tell them today." }
+    assert cues[2].name == "Ben Okafor" && cues[2].text == "Note: legal still needs to sign."
+    assert parse_vtt("not a transcript").len() == 0
+}
+
+test "Zoom's transcript names a local recording even when the clocks disagree" {
+    // Minutes started 12 seconds before Zoom did, but its start time is 3 seconds off.
+    let m = Meeting { id: "", title: "", started: 1_000_000, duration: 30_000, people: ["Guess"], lines: [
+        Line { who: .Me, start: 13_600, end: 16_000, text: "Shall we launch the pilot on Friday?" }
+        Line { person: .Some(0), ..them(16_400, 17_900, "Yes, Friday works well for our team.") }
+        them(19_600, 21_200, "Legal still needs to sign.")
+    ] }
+    name_from_zoom(mut m, parse_vtt(VTT), 1_009_000)
+    assert m.people == ["Ana Ruiz", "Ben Okafor"]
+    assert m.speaker(m.lines[1]) == "Ana Ruiz" && m.speaker(m.lines[2]) == "Ben Okafor"
+}
+
+test "a call Minutes missed is built from Zoom's transcript" {
+    let m = meeting_from_zoom("z1", "Launch sync", 5_000, 9_250, parse_vtt(VTT), "josh p")
+    assert m.titled && m.people == ["Ana Ruiz", "Ben Okafor"]
+    assert m.lines[0].who == .Me && m.speaker(m.lines[2]) == "Ben Okafor"
+    assert !meeting_from_zoom("z", "Josh P's Zoom Meeting", 0, 1, [], "").titled
+}
+
+test "cloud recordings match the meeting that overlaps them" {
+    let a = Meeting { id: "a", title: "", started: 0, duration: 60_000 }
+    let b = Meeting { id: "b", title: "", started: 100_000, duration: 60_000 }
+    let all = [move a, move b]
+    assert match_zoom(all, 105_000, 50_000) == .Some(1)
+    assert match_zoom(all, 155_000, 60_000) == .None
+    all[1].zoom_id = "used"
+    assert match_zoom(all, 105_000, 50_000) == .None
+}
+
+test "meeting links are found in whatever was pasted" {
+    let zoom = "Josh is inviting you.\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/86912345678?pwd=aB3.x-1&from=addon\n\nMeeting ID: 869 1234 5678"
+    assert meeting_link(zoom) == .Some(("https://app.zoom.us/wc/join/86912345678?pwd=aB3.x-1", "Zoom"))
+    assert meeting_link("https://zoom.us/j/123456789") == .Some(("https://app.zoom.us/wc/join/123456789", "Zoom"))
+    assert meeting_link("see <https://meet.google.com/abc-defg-hij?authuser=0>.") == .Some(("https://meet.google.com/abc-defg-hij", "Google Meet"))
+    assert meeting_link("abc-defg-hij") == .Some(("https://meet.google.com/abc-defg-hij", "Google Meet"))
+    assert meeting_link("https://zoom.us.evil.com/j/123456789") == .None
+    assert meeting_link("https://meet.google.com/landing") == .None
+    assert meeting_link("https://zoom.us/j/123456789?pwd=a'b") == .Some(("https://app.zoom.us/wc/join/123456789", "Zoom"))
+    assert meeting_link("") == .None
+}
+
+test "names arrive while the call is still going, even after the words" {
+    provide { std.sys.MemFs } {
+        let log = "/events"
+        std.sys.write_text(log, "{\"t\":\"state\",\"state\":\"recording\"}\n{\"t\":\"people\",\"names\":[\"Ana\",\"Ben\"]}\n{\"t\":\"final\",\"who\":\"them\",\"a\":0,\"b\":2000,\"text\":\"Hello\"}\n")?
+        let l = Live { meeting: Meeting { id: "", title: "", started: 0 }, log: Tail.new(log), heard: 0 }
+        assert !l.listen(1)
+        assert l.phase is .Recording && l.meeting.speaker(l.meeting.lines[0]) == "Them"
+        send_command(log, "{\"t\":\"talk\",\"name\":\"Ben\",\"a\":400,\"b\":2100}")
+        assert !l.listen(2)
+        assert l.meeting.speaker(l.meeting.lines[0]) == "Ben"
+    }
+}
+
+test "a guest can wait a long time to be let in" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/events", "{\"t\":\"state\",\"state\":\"waiting\"}\n")?
+        let l = Live { meeting: Meeting { id: "", title: "", started: 0, attended: false }, log: Tail.new("/events"), heard: 0 }
+        assert !l.listen(0) && l.phase is .Waiting
+        assert !l.listen(3_600_000_000_000)
+    }
+}

@@ -1,0 +1,48 @@
+/// Without headphones the microphone hears the other side too, and the transcriber faithfully writes it down
+/// a second time as if the user had said it. This finds those repeats by comparing words said at the same time.
+namespace minutes
+
+/// How far apart, in milliseconds, the two channels may place the same words.
+priv const REACH: u64 = 1_500
+
+/// The share of a line's words, in percent, that must match the other side before it counts as an echo.
+priv const MATCH: u64 = 70
+
+priv fn near(a: Line, b: Line) -> bool { a.start < b.end + REACH && b.start < a.end + REACH }
+
+/// How much of `line` was already said by the other side around the same time, from 0 to 100.
+priv fn overlap(line: Line, lines: [Line]) -> u64 {
+    let mine = words(line.text)
+    if mine.len() == 0 { return 100 }
+    let heard: Map<str, u64> = Map.new()
+    for other in lines {
+        if other.who is .Them && near(line, other) {
+            for w in words(other.text) { heard.insert(w.clone(), (heard.get(w) ?? 0) + 1) }
+        }
+    }
+    let hits: u64 = 0
+    for w in mine {
+        let left = heard.get(w) ?? 0
+        if left > 0 {
+            hits += 1
+            heard.insert(w.clone(), left - 1)
+        }
+    }
+    hits * 100 / mine.len()
+}
+
+/// Adds a finished line in time order and re-checks every nearby microphone line. Either side can be
+/// transcribed first, so an echo is often only recognizable once the original arrives.
+pub fn add_line(mut lines: Vec<Line>, move line: Line) {
+    let (start, end) = (line.start, line.end)
+    let at = lines.len()
+    while at > 0 && lines[at - 1].start > start { at -= 1 }
+    // `at` is at most the length, so there is always room.
+    lines.insert(at, move line) ?? ()
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if !(l.who is .Me) || l.start > end + REACH * 2 || start > l.end + REACH * 2 { continue }
+        let echo = overlap(l, lines) >= MATCH
+        lines[i].echo = echo
+    }
+}

@@ -1,0 +1,42 @@
+/// Permissions: what the helper reports, and what pressing the button for each one does.
+namespace minutes
+
+test "only a clear yes counts as allowed" {
+    let g = read_grants("{\"microphone\":\"granted\",\"audio\":\"denied\",\"accessibility\":\"ask\",\"notifications\":\"unknown\"}")
+    assert g == Grants { microphone: .Granted, audio: .Denied, accessibility: .Ask, notifications: .Unknown }
+    assert !g.can_record() && g.is_blocked()
+    assert read_grants("") == Grants {} && read_grants("{\"microphone\":\"maybe\"}") == Grants {}
+    assert Grants { microphone: .Granted, audio: .Granted }.can_record()
+    assert !Grants { accessibility: .Denied, notifications: .Denied }.is_blocked()
+}
+
+test "adding Minutes by hand shows the steps before opening System Settings" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = State { root: "/r", tools: Tools { helper: "/none" }, settings: Settings {}, screen: .Live }
+        let cmds = ui.Cmds.new<Msg>()
+        s.tools.access = read_grants("{\"accessibility\":\"add\"}")
+        assert s.tools.access.accessibility is .Add
+        update(mut s, .Allow(.Accessibility), mut cmds)
+        assert s.screen == .Settings && s.pane == .Permissions && s.tasks.len() == 0
+        update(mut s, .Allow(.Accessibility), mut cmds)
+        assert s.tasks.len() == 1 && s.tasks[0].work == .Quiet
+    }
+}
+
+test "a permission is asked for once, then fixed in System Settings" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = State { root: "/r", tools: Tools { helper: "/none" }, settings: Settings {}, screen: .Settings, pane: .Permissions }
+        let cmds = ui.Cmds.new<Msg>()
+        s.tools.access = Grants { microphone: .Ask, audio: .Denied }
+        update(mut s, .Allow(.Microphone), mut cmds)
+        assert s.tasks.len() == 1 && s.is_running(.Allow)
+        // A second press while macOS is asking changes nothing.
+        update(mut s, .Allow(.Microphone), mut cmds)
+        assert s.tasks.len() == 1
+        update(mut s, .Allow(.SystemAudio), mut cmds)
+        assert s.tasks.len() == 2 && s.tasks[1].work == .Quiet
+        // The status keeps refreshing while macOS waits for an answer.
+        s.check_access()
+        assert s.is_running(.Permissions)
+    }
+}

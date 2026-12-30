@@ -1,0 +1,89 @@
+namespace minutes
+
+priv fn said(who: Who, start: u64, end: u64, text: str) -> Line { Line { who, start, end, text: text.clone() } }
+
+test "clock and span read naturally" {
+    assert clock(0) == "0:00"
+    assert clock(75_000) == "1:15"
+    assert clock(3_675_000) == "1:01:15"
+    assert span(45_000) == "45 sec"
+    assert span(720_000) == "12 min"
+    assert span(3_900_000) == "1 hr 5 min"
+    assert span(3_600_000) == "1 hr"
+}
+
+test "parse_clock reverses clock and refuses anything else" {
+    assert parse_clock("1:15") == .Some(75_000)
+    assert parse_clock("1:01:15") == .Some(3_675_000)
+    assert parse_clock("12") == .None
+    assert parse_clock("a:15") == .None
+    assert parse_clock("") == .None
+}
+
+test "words ignores case, punctuation and apostrophes" {
+    assert words("Yes, that's $25!") == ["yes", "thats", "25"]
+    assert words("  ") == []
+}
+
+test "an echo is caught whichever side is transcribed first" {
+    let lines: Vec<Line> = []
+    add_line(mut lines, said(.Me, 7_920, 10_380, "Of course, the pilot has gone well overall."))
+    assert !lines[0].echo
+    add_line(mut lines, said(.Them, 7_800, 10_560, "Of course, the pilot has gone well overall."))
+    assert lines[1].echo && lines[1].who == .Me
+    add_line(mut lines, said(.Me, 10_000, 10_500, "The pilot has gone well overall"))
+    assert lines[2].echo
+}
+
+test "small transcription differences are still an echo" {
+    let lines: Vec<Line> = []
+    add_line(mut lines, said(.Them, 21_360, 26_280, "It takes about 20 minutes to connect the calendar, and 3 teams gave up halfway through."))
+    add_line(mut lines, said(.Me, 21_360, 26_100, "It takes about 20 minutes to connect the calendar, and three teams gave up halfway through."))
+    assert lines[1].echo
+}
+
+test "talking over someone or agreeing later is not an echo" {
+    let lines: Vec<Line> = []
+    add_line(mut lines, said(.Them, 1_000, 4_000, "January twentieth works for us"))
+    add_line(mut lines, said(.Me, 2_000, 4_500, "Sorry to interrupt, could we do the week after instead?"))
+    add_line(mut lines, said(.Me, 30_000, 32_000, "January twentieth works for us"))
+    for l in lines { assert !l.echo }
+}
+
+test "lines stay in time order" {
+    let lines: Vec<Line> = []
+    add_line(mut lines, said(.Me, 5_000, 6_000, "second"))
+    add_line(mut lines, said(.Them, 1_000, 2_000, "first"))
+    add_line(mut lines, said(.Them, 9_000, 9_500, "third"))
+    assert [l.text.clone() for l in lines] == ["first", "second", "third"]
+}
+
+test "insights count talk time, turns, questions and patience" {
+    let lines = [
+        said(.Me, 0, 10_000, "one two three four five six seven eight nine ten")
+        said(.Me, 11_000, 20_000, "What do you think?")
+        said(.Them, 21_000, 41_000, "I like it")
+        said(.Me, 43_000, 44_000, "Great")
+    ]
+    let r = measure(lines)
+    assert r.me == 20_000 && r.them == 20_000
+    assert r.monologue == 20_000 && r.monologue_at == 0
+    assert r.turns == 2 && r.questions == 1
+    assert r.patience == 2_000
+    assert r.pace == 45
+}
+
+test "insights of an empty meeting are zero" {
+    assert measure([]) == Insights {}
+}
+
+test "trackers match whole words and phrases once per line" {
+    let lines = [
+        said(.Them, 1_000, 2_000, "What does it cost per seat?")
+        said(.Me, 3_000, 4_000, "The costume party is priceless")
+        said(.Me, 5_000, 6_000, "I'll follow up on Per Seat pricing.")
+    ]
+    let hits = track(lines, [Tracker { name: "Pricing", words: "cost, per seat" }, Tracker { name: "Next", words: "follow up" }])
+    assert hits[0].at == [1_000, 5_000]
+    assert hits[1].at == [5_000]
+}

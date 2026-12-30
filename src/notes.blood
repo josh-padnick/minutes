@@ -1,0 +1,210 @@
+/// Turns a model's Markdown into `Notes`, and `Notes` back into Markdown for sharing. The parser is lenient:
+/// small local models drift from the requested layout, and a stray heading should not lose anyone's notes.
+namespace minutes
+
+/// Splits a trailing `[12:34]` off a bullet. Models sometimes write a range or several; the first one counts.
+fn split_time(s: str) -> (str, Option<u64>) {
+    let text = s.trim()
+    let at: Option<u64> = .None
+    while text.ends_with("]") || text.ends_with("].") {
+        let open = rfind(text, '[')
+        let .Some(i) = open else { break }
+        let end = if text.ends_with(".") { text.len() - 2 } else { text.len() - 1 }
+        let .Some(ms) = first_clock(text[i + 1..end]) else { break }
+        at = .Some(ms)
+        text = text[0..i].trim()
+    }
+    (text, at)
+}
+
+priv fn rfind(s: str, b: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == b { return .Some(i) }
+    }
+    .None
+}
+
+/// The first time in `1:02, 3:04` or `1:02-3:04`.
+priv fn first_clock(s: str) -> Option<u64> {
+    let n: u64 = 0
+    while n < s.len() && (s.byte(n) == ':' || (s.byte(n) >= '0' && s.byte(n) <= '9')) { n += 1 }
+    if n < s.len() && !(s.byte(n) == ',' || s.byte(n) == '-' || s.byte(n) == ' ' || s.byte(n) >= 128u8) { return .None }
+    parse_clock(s[0..n])
+}
+
+/// Drops every `[1:02]` from running text, where there is nowhere to click.
+priv fn without_times(s: str) -> str {
+    let out = ""
+    let rest: view str = s
+    loop {
+        let open = rest.find("[") catch { NotFound {} => break }
+        let close = rest.find_from("]", open) catch { NotFound {} => break }
+        if first_clock(rest[open + 1..close]) is .Some(_) { out.push(rest[0..open].trim_end()) } else { out.push(rest[0..close + 1]) }
+        rest = rest[close + 1..rest.len()]
+    }
+    out.push(rest)
+    out.trim()
+}
+
+/// Removes Markdown emphasis, which the views do not draw.
+priv fn plain(s: str) -> str { s.replace("**", "").replace("__", "").replace("`", "").trim() }
+
+/// The text after a list marker, or `.None` when `line` is not a list item.
+priv fn bullet(line: str) -> Option<str> {
+    for mark in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "- ", "* ", "• "] {
+        if line.starts_with(mark) { return .Some(line[mark.len()..line.len()].trim()) }
+    }
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n > 0 && n < 3 && line[n..line.len()].starts_with(". ") { return .Some(line[n + 2..line.len()].trim()) }
+    .None
+}
+
+/// Whether a bullet only says there is nothing to report.
+priv fn is_nothing(s: str) -> bool {
+    let w = words(s)
+    if w.len() == 0 { return true }
+    let joined = std.text.join(w, " ")
+    for empty in ["none", "n a", "na", "nothing", "none mentioned", "none discussed", "none identified", "no action items", "not discussed", "not mentioned"] {
+        if joined == empty { return true }
+    }
+    false
+}
+
+/// `Priya: send the form` as an owner and a task. A long lead-in before the colon is part of the task.
+priv fn split_owner(s: str) -> (str, str) {
+    let i = s.find(":") catch { NotFound {} => return ("", s.clone()) }
+    if i == 0 || i > 28 || i + 1 >= s.len() || words(s[0..i]).len() > 3 { return ("", s.clone()) }
+    (plain(s[0..i]), s[i + 1..s.len()].trim())
+}
+
+priv enum Part { Preamble, Summary, Actions, Chapters, Section(u64) }
+
+pub fn parse_notes(md: str) -> Notes {
+    let notes = Notes {}
+    let part = Part.Preamble
+    for raw in md.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("```") || line == "---" { continue }
+        if line.starts_with("#") {
+            let level: u64 = 0
+            while level < line.len() && line.byte(level) == '#' { level += 1 }
+            let title = plain(line[level..line.len()])
+            if level == 1 && notes.title.len() == 0 {
+                notes.title = if title.starts_with("Title:") { title[6..title.len()].trim() } else { title }
+                continue
+            }
+            let name = std.text.lower(title)
+            part = if name.starts_with("summary") || name.starts_with("overview") {
+                .Summary
+            } else if name.starts_with("action") {
+                .Actions
+            } else if name.starts_with("chapter") {
+                .Chapters
+            } else {
+                notes.sections.push(Section { title })
+                .Section(notes.sections.len() - 1)
+            }
+            continue
+        }
+        let item = bullet(line)
+        let body = if item is .Some(b) { b.clone() } else { line.clone() }
+        match part {
+            .Preamble | .Summary => {
+                let text = without_times(plain(body))
+                if notes.summary.len() > 0 { notes.summary.push(" ") }
+                notes.summary.push(text)
+            }
+            .Actions => {
+                if is_nothing(body) { continue }
+                let (text, at) = split_time(plain(body))
+                let (owner, task) = split_owner(text)
+                notes.actions.push(Action { owner, text: task, at })
+            }
+            .Chapters => {
+                let text = plain(body)
+                let close = text.find("]") ?? 0
+                if text.starts_with("[") && close > 1 {
+                    if first_clock(text[1..close]) is .Some(at) {
+                        let title = text[close + 1..text.len()].trim()
+                        if title.starts_with("- ") { title = title[2..title.len()].trim() }
+                        notes.chapters.push(Chapter { at, title })
+                    }
+                } else {
+                    let (title, at) = split_time(text)
+                    if at is .Some(ms) { notes.chapters.push(Chapter { at: ms, title }) }
+                }
+            }
+            .Section(i) => {
+                if is_nothing(body) { continue }
+                let (text, at) = split_time(plain(body))
+                notes.sections[i].points.push(Point { text, at })
+            }
+        }
+    }
+    notes.sections.retain { s => s.points.len() > 0 }
+    notes
+}
+
+priv fn push_point(mut out: str, text: str, at: Option<u64>) {
+    out.push(text)
+    if at is .Some(ms) { out.push(" [${clock(ms)}]") }
+    out.push("\n")
+}
+
+/// The notes as Markdown, ready to paste into a doc, an email or a ticket.
+pub fn notes_markdown(m: Meeting, date: str) -> str {
+    let out = "# ${m.title}\n\n$date"
+    if m.duration > 0 { out.push(" · ${span(m.duration)}") }
+    if m.app.len() > 0 { out.push(" · ${m.app}") }
+    out.push("\n")
+    if m.notes.summary.len() > 0 { out.push("\n${m.notes.summary}\n") }
+    if m.notes.actions.len() > 0 {
+        out.push("\n## Action items\n\n")
+        for a in m.notes.actions {
+            out.push(if a.done { "- [x] " } else { "- [ ] " })
+            if a.owner.len() > 0 { out.push("**${a.owner}:** ") }
+            push_point(mut out, a.text, a.at)
+        }
+    }
+    for s in m.notes.sections {
+        out.push("\n## ${s.title}\n\n")
+        for p in s.points {
+            out.push("- ")
+            push_point(mut out, p.text, p.at)
+        }
+    }
+    let wrote = false
+    for mark in m.marks {
+        if mark.text.len() == 0 { continue }
+        if !wrote { out.push("\n## My notes\n\n"); wrote = true }
+        out.push("- ")
+        push_point(mut out, mark.text, .Some(mark.at))
+    }
+    out
+}
+
+const RESTAMP: u64 = 12_000
+
+/// The spoken words with speakers and times. `from` skips lines that started earlier.
+pub fn transcript_text(m: Meeting, from: u64) -> str {
+    let out = ""
+    let last: Option<(u64, u64)> = .None
+    for i in 0..m.lines.len() {
+        let line = m.lines[i]
+        if line.echo || line.start < from { continue }
+        // Long turns get a fresh time now and then, so notes can point near the right words.
+        let joins = if last is .Some(p) { same_speaker(m.lines[p.0], line) && line.start < p.1 + RESTAMP } else { false }
+        if joins {
+            out.push(" ")
+        } else {
+            if out.len() > 0 { out.push("\n") }
+            out.push("[${clock(line.start)}] ${m.speaker(line)}: ")
+            last = .Some((i, line.start))
+        }
+        out.push(line.text)
+    }
+    out
+}

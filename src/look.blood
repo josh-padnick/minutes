@@ -1,0 +1,172 @@
+/// Colors, type and the few controls every screen shares.
+namespace minutes.look
+
+@derive(Copy)
+pub struct Look {
+    pub dark: bool
+    pub bg: ui.Color
+    pub side: ui.Color
+    pub card: ui.Color
+    pub ink: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub line: ui.Color
+    pub accent: ui.Color
+    /// Behind white text, where the dark theme's accent would be too bright.
+    pub fill: ui.Color
+    pub me: ui.Color
+    pub them: ui.Color
+    pub red: ui.Color
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+pub fn Look.of(dark: bool) -> Look {
+    if dark {
+        Look {
+            dark, bg: rgb(0x1c1c1b), side: rgb(0x161615), card: rgb(0x252524), ink: rgb(0xededea), muted: rgb(0xa5a49d)
+            faint: rgb(0x85847e), line: rgb(0x31312f), accent: rgb(0x6cc0a8), fill: rgb(0x2f7d68), me: rgb(0x5bb59b), them: rgb(0xe0995a), red: rgb(0xf0686c)
+        }
+    } else {
+        Look {
+            dark, bg: rgb(0xffffff), side: rgb(0xf6f6f3), card: rgb(0xf8f8f5), ink: rgb(0x1d1d1b), muted: rgb(0x65645f)
+            faint: rgb(0x85847d), line: rgb(0xe7e7e2), accent: rgb(0x26705c), fill: rgb(0x26705c), me: rgb(0x2f8069), them: rgb(0xc8772f), red: rgb(0xd93d42)
+        }
+    }
+}
+
+pub fn Look.theme(k: Look) -> ui.tokens.Theme { if k.dark { .Dark } else { .Light } }
+
+/// `c` laid over the page at `amount`, for tints and hover fills.
+pub fn Look.tint(k: Look, c: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(k.bg, c, amount) }
+
+/// Colors for the people on the other side, in the order they were first seen. Names always sit beside them.
+priv const VOICES_LIGHT: [u32; 6] = [0xc8772f, 0x6a5acd, 0xb0407a, 0x2b7bb9, 0x8a7a1f, 0x5f6b73]
+priv const VOICES_DARK: [u32; 6] = [0xe0995a, 0xa79bf0, 0xe58ab8, 0x6fb4e8, 0xcdbb58, 0xa3b0b8]
+
+pub fn Look.person(k: Look, i: u64) -> ui.Color { rgb(if k.dark { VOICES_DARK[i % 6] } else { VOICES_LIGHT[i % 6] }) }
+
+pub fn Look.voice(k: Look, l: minutes.Line) -> ui.Color {
+    if l.who is .Me { return k.me }
+    if l.person is .Some(i) { k.person(i) } else { k.them }
+}
+
+pub fn pt(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+
+/// Text of a size, weight and color. `lead` is the distance between baselines when it wraps.
+pub fn type_style(size: f32, face: u8, color: ui.Color, lead: f32 = 0.0) -> ui.Style {
+    // Full line boxes, so one wrapped paragraph and several short lines keep the same rhythm.
+    ui.Style { font: ui.Font { line_height: lead, trim_line_height: lead == 0.0, ..ui.Font.sized(size, face) }, color: .Some(color) }
+}
+
+pub fn write(mut v: ui.View<minutes.Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color, lead: f32 = 0.0) {
+    v.text(key, text, v.style(type_style(size, face, color, lead)))
+}
+
+/// One line of text, shortened with an ellipsis to fit `width`.
+pub fn one_line(mut v: ui.View<minutes.Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color, width: f32) {
+    let font = ui.Font.sized(size, face)
+    let shown = text.clone()
+    if v.measure_text(text, font) > width {
+        let (lo, hi): (u64, u64) = (0, text.len())
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if v.measure_text("${text[0..text.floor_char_boundary(mid)].trim()}…", font) <= width { lo = mid } else { hi = mid - 1 }
+        }
+        shown = "${text[0..text.floor_char_boundary(lo)].trim()}…"
+    }
+    v.text(key, shown, v.style(type_style(size, face, color)))
+    if shown.len() != text.len() { v.describe_label(text) }
+}
+
+pub fn icon(mut v: ui.View<minutes.Msg>, key: str, symbol: str, size: f32, color: ui.Color, weight: u8 = 0u8) {
+    v.system_symbol(key, symbol, size + 4.0, size, weight, .Color { color })
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Primary, Plain, Soft, Danger }
+
+/// A button with an optional SF Symbol. `symbol` may be empty.
+pub fn button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, kind: Kind, k: Look, move msg: minutes.Msg, fill: bool = false) {
+    let (bg, ink) = match kind {
+        .Primary => (k.fill, rgb(0xffffff))
+        .Plain => (ui.Color.clear(), k.ink)
+        // Cards are lighter than the page in the dark, so the button has to be lighter still.
+        .Soft => (k.tint(k.ink, if k.dark { 0.12 } else { 0.06 }), k.ink)
+        .Danger => (k.tint(k.red, 0.12), k.red)
+    }
+    let base = if kind is .Plain { k.bg } else { bg }
+    let over = if kind is .Primary { rgb(0x000000) } else { k.ink }
+    let st = v.style(ui.Style {
+        radius: 8.0, squircle: true, pad: ui.Insets.xy(12.0, 0.0), bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(base, over, 0.07)), pressed_bg: .Some(ui.Color.over_srgb(base, over, 0.14))
+    })
+    v.row(key, ui.Box { w: if fill { .Fill } else { .Hug }, h: pt(32.0), gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        if symbol.len() > 0 { icon(mut v, "icon", symbol, 12.0, ink, 1u8) }
+        write(mut v, "label", label, 13.0, ui.FACE_MEDIUM, ink)
+    }
+}
+
+/// A square button that is only a symbol; `label` is its spoken name.
+pub fn icon_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg, color: Option<ui.Color> = .None, size: f32 = 32.0) {
+    let st = v.style(ui.Style {
+        radius: 8.0, squircle: true, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.07)), pressed_bg: .Some(k.ink.with_alpha(0.14))
+    })
+    v.row(key, ui.Box { w: pt(size), h: pt(size), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "icon", symbol, size * 0.44, color ?? k.muted, 1u8)
+    }
+}
+
+/// A small time that jumps the recording there.
+pub fn time_chip(mut v: ui.View<minutes.Msg>, key: str, at: u64, k: Look) {
+    let st = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(5.0, 2.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(k.tint(k.accent, 0.14)) })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
+        v.on_click(.Seek(at))
+        v.describe_click_label("Play from ${minutes.clock(at)}")
+        write(mut v, "t", minutes.clock(at), 11.5, ui.FACE_TABULAR_MONO, k.accent)
+    }
+}
+
+/// A single-line text field that sends its text as it changes.
+pub fn field(mut v: ui.View<minutes.Msg>, key: str, hint: str, value: str, k: Look, send: (move str) -> minutes.Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        // The inset above and below keeps the text cursor as tall as the text, not the field.
+        pad: ui.Insets.xy(11.0, 8.0), radius: 8.0, squircle: true, focus_for: id, border_w: 1.0
+        bg: .Some(k.bg), hover_bg: .Some(k.bg), pressed_bg: .Some(k.bg), border: .Some(k.line), caret_ink: .Some(k.accent)
+        color: .Some(if value.len() == 0 { k.faint } else { k.ink }), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    v.field(key, hint, value, ui.FieldSpec { h: pt(34.0), style: st }, send)
+}
+
+/// An on/off control. The row it sits in shows the name; `label` is for screen readers.
+pub fn toggle(mut v: ui.View<minutes.Msg>, key: str, label: str, on: bool, k: Look, move msg: minutes.Msg) {
+    let track = v.style(ui.Style { radius: 11.0, bg: .Some(if on { k.fill } else { k.tint(k.ink, 0.18) }), pad: ui.Insets.all(2.0), animate: true })
+    v.row(key, ui.Box { w: pt(38.0), h: pt(22.0), justify: if on { .End } else { .Start }, align: .Center, style: track }) { mut v =>
+        v.on_click(move msg)
+        v.describe_switch(on)
+        v.describe_click_label(label)
+        v.rect("knob", ui.Box { w: pt(18.0), h: pt(18.0), style: v.style(ui.Style { radius: 9.0, bg: .Some(rgb(0xffffff)), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.2, animate: true }) })
+    }
+}
+
+pub fn rule(mut v: ui.View<minutes.Msg>, key: str, k: Look) {
+    v.rect(key, ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(k.line) }) })
+}
+
+/// A quiet message in the middle of an empty area.
+pub fn blank(mut v: ui.View<minutes.Msg>, key: str, symbol: str, title: str, body: str, k: Look, extra: (mut ui.View<minutes.Msg>) -> ()) {
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(40.0) }) { mut v =>
+        icon(mut v, "icon", symbol, 28.0, k.faint)
+        write(mut v, "title", title, 17.0, ui.FACE_SEMIBOLD, k.ink)
+        v.col("body", ui.Box { w: .Hug, max_w: 380.0 }) { mut v =>
+            v.text("t", body, v.style(ui.Style { font: ui.Font { line_height: 20.0, ..ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center) }, color: .Some(k.muted) }))
+        }
+        v.spacer("gap", pt(1.0), pt(6.0))
+        extra(mut v)
+    }
+}

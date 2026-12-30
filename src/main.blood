@@ -1,0 +1,44 @@
+/// Opens the window and runs Minutes until it is closed.
+namespace minutes
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live } {
+        let s = boot(helper_path())
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        while r.next(mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "Minutes", window(s))
+                sh.on_quit(.Quit)
+                sh.every("tick", std.time.millis(if s.is_busy() { 100 } else { 1_000 }), .Tick)
+            },
+            { _id, s, mut v => minutes.view.draw(s, mut v) },
+            { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }
+        ) {
+            if !(s.screen is .Live) { continue }
+            let .Some(slot) = r.find_slot(ui.app.MAIN) else { continue }
+            if move r.take_slot(slot) is .Some(w) {
+                let window = move w
+                s.follow(mut window.session.scene)
+                r.restore_slot(slot, move window)
+            }
+        }
+        0
+    }
+}
+
+fn window(s: State) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: 1120.0, h: 740.0 }, min: .Some(ui.Size { w: 900.0, h: 560.0 }), toolbar: .Unified {}
+        }
+        theme: if s.dark { .Dark } else { .Light }
+    }
+}
+
+/// The helper sits next to this program inside the app bundle.
+fn helper_path() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("MINUTES_HELPER") is .Some(path) { return path.clone() }
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return "minutes-helper" }
+    std.path.join(std.path.parent(me) ?? ".", "minutes-helper")
+}

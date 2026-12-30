@@ -1,0 +1,261 @@
+/// Puts names on what the other side said. The microphone is always the user, but everyone else arrives as one
+/// sound, so names come from watching who the call showed as talking while each line was spoken.
+namespace minutes
+
+/// One person was shown talking from `start` to `end`.
+@derive(Copy, Eq, Show)
+pub struct Talk { pub person: u64, pub start: u64, pub end: u64 }
+
+/// Call apps light up a speaker a moment after they begin.
+priv const LAG: u64 = 500
+/// How far from a line the nearest talker may be and still be believed.
+priv const NEARBY: u64 = 1_500
+
+/// Where `name` is in the meeting's people, adding it if new.
+pub fn Meeting.person(mut m: Meeting, name: str) -> u64 {
+    for i in 0..m.people.len() { if m.people[i] == name { return i } }
+    m.people.push(name.clone())
+    m.people.len() - 1
+}
+
+/// Takes in a `people` or `talk` event.
+pub fn Meeting.meet(mut m: Meeting, mut talks: Vec<Talk>, e: Event) {
+    for n in e.names { let _ = m.person(n) }
+    if e.t == "talk" && e.name.len() > 0 { talks.push(Talk { person: m.person(e.name), start: e.a, end: e.b }) }
+}
+
+/// Who talked most during a line, or just beside it.
+priv fn talker(line: Line, talks: [Talk]) -> Option<u64> {
+    let shared: Map<u64, u64> = Map.new()
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    let near: Option<u64> = .None
+    let gap = NEARBY
+    for t in talks {
+        let start = if t.start > LAG { t.start - LAG } else { 0 }
+        let (from, to) = (std.num.max(start, line.start), std.num.min(t.end, line.end))
+        if to > from {
+            let total = (shared.get(t.person) ?? 0) + to - from
+            shared.insert(t.person, total)
+            if total > most { most = total; best = .Some(t.person) }
+        } else {
+            let apart = from - to
+            if apart < gap { gap = apart; near = .Some(t.person) }
+        }
+    }
+    if best is .Some(_) { best } else { near }
+}
+
+/// Names the other side's lines from line `first` on. When only one other person was ever there, it was them.
+pub fn name_lines(mut m: Meeting, talks: [Talk], first: u64) {
+    let only: Option<u64> = if m.people.len() == 1 { .Some(0) } else { .None }
+    for i in first..m.lines.len() {
+        if m.lines[i].who is .Me { continue }
+        let found = talker(m.lines[i], talks)
+        if found is .None { found = only }
+        if found is .Some(_) { m.lines[i].person = found }
+    }
+}
+
+/// How long each of the meeting's people talked, in milliseconds. The last entry is speech without a name.
+pub fn talk_time(m: Meeting) -> Vec<u64> {
+    let out = Vec.filled<u64>(m.people.len() + 1, 0)
+    for l in m.lines {
+        if l.echo || l.who is .Me || l.end <= l.start { continue }
+        out[std.num.min(l.person ?? m.people.len(), m.people.len())] += l.end - l.start
+    }
+    out
+}
+
+// Zoom cloud transcripts
+
+/// One caption of a transcript file. `name` is empty when Zoom did not know.
+@derive(Eq, Show)
+pub struct Cue { pub start: u64, pub end: u64, pub name: str, pub text: str }
+
+/// `s` up to the first `mark`, or all of it.
+priv fn before(s: str, mark: str) -> str { s[0..s.find(mark) ?? s.len()].clone() }
+
+/// Reads `00:01:02.345` as milliseconds.
+priv fn stamp(s: str) -> Option<u64> {
+    let text = s.trim()
+    let whole = before(text, ".")
+    let part = if whole.len() < text.len() { text[whole.len() + 1..text.len()].clone() } else { "0" }
+    let ms = std.num.parse_u64(part) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if parse_clock(whole) is .Some(t) { .Some(t + std.num.min(ms, 999)) } else { .None }
+}
+
+/// Reads a Zoom transcript: WebVTT whose captions begin with the speaker's name and a colon.
+pub fn parse_vtt(text: str) -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    let open = false
+    for raw in text.replace("\r", "").lines() {
+        let line = raw.trim()
+        if line.len() == 0 { open = false; continue }
+        if line.contains(" --> ") {
+            let sides = line.split(" --> ")
+            let ends = sides[1].split(" ")
+            if stamp(sides[0]) is .Some(start) && stamp(ends[0]) is .Some(end) {
+                cues.push(Cue { start, end, name: "", text: "" })
+                open = true
+            }
+            continue
+        }
+        if !open { continue }
+        let n = cues.len() - 1
+        let colon = line.find(": ") ?? 0
+        if cues[n].text.len() == 0 && colon > 0 && colon <= 80 {
+            cues[n].name = line[0..colon].trim()
+            cues[n].text = line[colon + 2..line.len()].trim()
+        } else {
+            if cues[n].text.len() > 0 { cues[n].text.push(" ") }
+            cues[n].text.push(line)
+        }
+    }
+    cues.retain { c => c.text.len() > 0 }
+    cues
+}
+
+/// How much later a recording's clock runs than the captions', in milliseconds, from lines whose words match.
+/// `guess` is the difference their start times suggest, good to a few seconds.
+priv fn offset(lines: [Line], cues: [Cue], guess: i64) -> i64 {
+    let found: Vec<i64> = []
+    for c in cues {
+        let want = words(c.text)
+        if want.len() < 4 { continue }
+        for l in lines {
+            let apart = l.start.to_i64() - c.start.to_i64()
+            if std.i64.abs(apart - guess) > 90_000 { continue }
+            let have = words(l.text)
+            let hits: u64 = 0
+            for w in want { if have.contains(w) { hits += 1 } }
+            if hits * 100 >= want.len() * 75 && have.len() <= want.len() * 2 { found.push(apart); break }
+        }
+    }
+    if found.len() == 0 { return guess }
+    found.sort()
+    found[found.len() / 2]
+}
+
+/// Names a recording Minutes made from Zoom's own transcript of the same meeting.
+pub fn name_from_zoom(mut m: Meeting, cues: [Cue], zoom_start: i64) {
+    let shift = offset(m.lines, cues, zoom_start - m.started)
+    // The user's own captions are the ones that line up with the microphone.
+    let mine: Map<str, u64> = Map.new()
+    let all: Map<str, u64> = Map.new()
+    let placed: Vec<(str, u64, u64)> = []
+    for c in cues {
+        let start = std.num.max(c.start.to_i64() + shift, 0).to_u64()
+        let end = std.num.max(c.end.to_i64() + shift, 0).to_u64()
+        if c.name.len() == 0 || end <= start { continue }
+        placed.push((c.name.clone(), start, end))
+        all.insert(c.name.clone(), (all.get(c.name) ?? 0) + end - start)
+        for l in m.lines {
+            if !(l.who is .Me) || l.echo { continue }
+            let (from, to) = (std.num.max(start, l.start), std.num.min(end, l.end))
+            if to > from { mine.insert(c.name.clone(), (mine.get(c.name) ?? 0) + to - from) }
+        }
+    }
+    let me = ""
+    let most: u64 = 0
+    mine.for_each { name, ms =>
+        if ms > most && ms * 2 > (all.get(name) ?? 0) { most = ms; me = name.clone() }
+    }
+    let talks: Vec<Talk> = []
+    // Zoom knows better than anything seen on screen, so start its list of people fresh.
+    m.people = []
+    for i in 0..m.lines.len() { m.lines[i].person = .None }
+    for p in placed { if p.0 != me { talks.push(Talk { person: m.person(p.0), start: p.1, end: p.2 }) } }
+    name_lines(mut m, talks, 0)
+}
+
+/// Builds a meeting from Zoom's transcript alone, for calls Minutes did not record.
+pub fn meeting_from_zoom(id: str, topic: str, start: i64, duration: u64, cues: [Cue], my_name: str) -> Meeting {
+    let m = Meeting { id: id.clone(), title: topic.clone(), started: start, duration, app: "Zoom", titled: topic.len() > 0 && !topic.ends_with("'s Zoom Meeting") && !topic.ends_with("Personal Meeting Room") }
+    let me = std.text.lower(my_name)
+    for c in cues {
+        let line = Line { who: .Them, start: c.start, end: c.end, text: c.text.clone() }
+        if c.name.len() > 0 {
+            if std.text.lower(c.name) == me { line.who = .Me } else { line.person = .Some(m.person(c.name)) }
+        }
+        m.lines.push(line)
+    }
+    m
+}
+
+/// The recording that was running during a Zoom cloud recording, if there was one.
+pub fn match_zoom(meetings: [Meeting], start: i64, duration: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: i64 = 0
+    for i in 0..meetings.len() {
+        let m = meetings[i]
+        if m.zoom_id.len() > 0 { continue }
+        let from = std.num.max(m.started, start)
+        let to = std.num.min(m.started + m.duration.to_i64(), start + duration.to_i64())
+        let shorter = std.num.min(m.duration, duration).to_i64()
+        if to - from > most && (to - from) * 2 > shorter { most = to - from; best = .Some(i) }
+    }
+    best
+}
+
+// Meeting links
+
+/// Finds a meeting to join in whatever was pasted: a link, a whole invitation, or a bare Meet code.
+/// Returns the address a browser can join from, and the app's name.
+pub fn meeting_link(text: str) -> Option<(str, str)> {
+    for raw in text.replace("\n", " ").replace("<", " ").replace(">", " ").replace("\"", " ").split(" ") {
+        let word = raw.trim()
+        while word.ends_with(".") || word.ends_with(",") || word.ends_with(")") { word = word[0..word.len() - 1].clone() }
+        let bare = word.replace("https://", "").replace("http://", "")
+        let host = before(bare, "/")
+        let path = bare[host.len()..bare.len()].clone()
+        if host == "meet.google.com" {
+            let code = before(path.replace("/", ""), "?")
+            if is_meet_code(code) { return .Some(("https://meet.google.com/$code", "Google Meet")) }
+        }
+        if is_meet_code(word) { return .Some(("https://meet.google.com/$word", "Google Meet")) }
+        if host == "zoom.us" || host.ends_with(".zoom.us") {
+            let id = zoom_id_in(path)
+            if id.len() < 9 { continue }
+            let link = "https://app.zoom.us/wc/join/$id"
+            let at = path.find("pwd=") ?? path.len()
+            if at < path.len() {
+                let rest = before(before(path[at + 4..path.len()].clone(), "&"), "#")
+                if is_token(rest) { link.push("?pwd=$rest") }
+            }
+            return .Some((link, "Zoom"))
+        }
+    }
+    .None
+}
+
+/// `abc-defg-hij`
+priv fn is_meet_code(s: str) -> bool {
+    if s.len() != 12 { return false }
+    for i in 0..12u64 {
+        let b = s.byte(i)
+        if i == 3 || i == 8 { if b != '-' { return false } } else if b < 'a' || b > 'z' { return false }
+    }
+    true
+}
+
+/// The number in `/j/123456789?pwd=x` or `/wc/join/123456789`.
+priv fn zoom_id_in(path: str) -> str {
+    for part in before(path, "?").split("/") {
+        let digits = part.len() >= 9 && part.len() <= 12
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { digits = false } }
+        if digits { return part.clone() }
+    }
+    ""
+}
+
+/// Letters, digits and the few marks a Zoom passcode uses; anything else is not passed on.
+priv fn is_token(s: str) -> bool {
+    if s.len() == 0 || s.len() > 128 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' || b == '%'
+        if !ok { return false }
+    }
+    true
+}

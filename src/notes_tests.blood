@@ -1,0 +1,104 @@
+namespace minutes
+
+const SAMPLE: str = "# Acme pilot review and launch
+## Summary
+You met Priya to review the pilot. **Launch** is set for January 20.
+## Key points
+- 42 people were active last week [0:10]
+- Onboarding takes 20 minutes [0:21, 0:26]
+## Open questions
+- None
+## Action items
+- You: Send a test build by Thursday [0:34].
+- **Priya**: Send the security questionnaire tomorrow [0:55]
+- Agree the final list of things to do: pricing first
+## Chapters
+- [0:00] Pilot results
+- Pricing [0:39]
+"
+
+test "notes parse into title, summary, sections, actions and chapters" {
+    let n = parse_notes(SAMPLE)
+    assert n.title == "Acme pilot review and launch"
+    assert n.summary == "You met Priya to review the pilot. Launch is set for January 20."
+    assert n.sections.len() == 1
+    assert n.sections[0].points[0] == Point { text: "42 people were active last week", at: .Some(10_000) }
+    assert n.sections[0].points[1].at == .Some(21_000)
+    assert n.actions[0] == Action { owner: "You", text: "Send a test build by Thursday", at: .Some(34_000) }
+    assert n.actions[1].owner == "Priya"
+    assert n.actions[2].owner == ""
+    assert n.chapters == [Chapter { at: 0, title: "Pilot results" }, Chapter { at: 39_000, title: "Pricing" }]
+}
+
+test "notes survive a model that ignores the layout" {
+    let n = parse_notes("Sure! We agreed to ship.\n\n1. Ship on Friday\n")
+    assert n.title == ""
+    assert n.summary == "Sure! We agreed to ship. Ship on Friday"
+    assert parse_notes("") == Notes {}
+}
+
+test "times are dropped from the summary wherever they fall" {
+    let n = parse_notes("## Summary\nIt went well [0:00] but setup [18:48, 21:11] is [beta] slow [1:02].")
+    assert n.summary == "It went well but setup is [beta] slow."
+}
+
+test "a bracket that is not a time stays in the text" {
+    let (text, at) = split_time("Use the new API [beta]")
+    assert text == "Use the new API [beta]" && at == .None
+}
+
+priv fn sample_meeting() -> Meeting {
+    Meeting {
+        id: "m", title: "Pilot", started: 0, duration: 600_000, app: "Zoom", them: "Priya"
+        lines: [
+            Line { who: .Me, start: 0, end: 1_000, text: "Hello." }
+            Line { who: .Me, start: 1_000, end: 2_000, text: "How are you?" }
+            Line { who: .Me, start: 2_500, end: 3_000, text: "I'm fine", echo: true }
+            Line { who: .Them, start: 2_400, end: 3_000, text: "I'm fine" }
+        ]
+        notes: parse_notes(SAMPLE)
+        marks: [Mark { at: 5_000 }, Mark { at: 6_000, text: "Check budget" }]
+    }
+}
+
+test "a transcript joins one speaker's lines and drops echoes" {
+    assert transcript_text(sample_meeting(), 0) == "[0:00] You: Hello. How are you?\n[0:02] Priya: I'm fine"
+    assert transcript_text(sample_meeting(), 2_000) == "[0:02] Priya: I'm fine"
+}
+
+test "markdown carries actions, sections and typed notes" {
+    let md = notes_markdown(sample_meeting(), "Dec 28, 2026")
+    assert md.starts_with("# Pilot\n\nDec 28, 2026 · 10 min · Zoom\n")
+    assert md.contains("- [ ] **You:** Send a test build by Thursday [0:34]\n")
+    assert md.contains("## My notes\n\n- Check budget [0:06]\n")
+}
+
+test "chunks keep every byte and break between lines" {
+    let text = "aaaa\nbbbb\ncccc\ndddd"
+    let parts = chunks(text, 12)
+    assert std.text.join(parts, "") == text
+    assert parts[0] == "aaaa\nbbbb\n"
+    assert std.text.join(chunks("ééééééé", 5), "") == "ééééééé"
+    assert chunks("", 10).len() == 0
+}
+
+test "the notes prompt follows the template and includes marks" {
+    let m = sample_meeting()
+    m.template = "sales"
+    let p = notes_prompt(m, "today", "TEXT")
+    assert p.contains("## Objections\n") && !p.contains("## Open questions\n")
+    assert p.contains("[0:05] (highlighted)") && p.contains("[0:06] Check budget")
+    assert p.contains("<transcript>\nTEXT\n</transcript>")
+}
+
+test "search ranks titles over transcript and needs every word" {
+    let a = sample_meeting()
+    let b = Meeting { id: "b", title: "Budget review", started: 5, lines: [Line { who: .Them, start: 9_000, end: 9_900, text: "The pilot budget is fine" }] }
+    let all = [move a, move b]
+    let hits = search(all, "pilot", true)
+    assert hits.len() == 2 && hits[0].meeting == 0
+    let both = search(all, "pilot review budget", true)
+    assert both[0].meeting == 1 && both[0].at == .Some(9_000)
+    assert search(all, "zebra", true).len() == 0
+    assert search(all, "what did we say about the budget", false)[0].meeting == 1
+}

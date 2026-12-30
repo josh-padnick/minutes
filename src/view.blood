@@ -1,0 +1,429 @@
+/// The window: a sidebar of meetings, and whichever screen is open beside it.
+namespace minutes.view
+
+const SIDE: f32 = 264.0
+/// Room for the window buttons above the sidebar, and the matching drag area above each screen.
+const TOP: f32 = 52.0
+
+pub fn draw(s: minutes.State, mut v: ui.View<minutes.Msg>) {
+    let k = minutes.look.Look.of(s.dark)
+    let w = v.width()
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(k.bg), color: .Some(k.ink) }) }) { mut v =>
+        v.row("root", ui.Box.fill()) { mut v =>
+            sidebar(s, k, mut v)
+            v.rect("edge", ui.Box { w: minutes.look.pt(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(k.line) }) })
+            v.col("main", ui.Box.fill()) { mut v =>
+                if s.call.len() > 0 && !s.call_ignored && s.live is .None { call_banner(s, k, mut v) }
+                match s.screen {
+                    .Home => home(s, k, mut v)
+                    .Live => live(s, k, w - SIDE - 1.0, mut v)
+                    .Meeting => meeting(s, k, w - SIDE - 1.0, mut v)
+                    .Ask => ask_all(s, k, mut v)
+                    .Settings => settings(s, k, mut v)
+                    .Guest => guest(s, k, mut v)
+                }
+            }
+        }
+        if s.toast.len() > 0 { toast(s, k, mut v) }
+    }
+    let cmd = ui.Mods { cmd: true }
+    v.key(ui.KeyIn.Char { ch: 'r' }, cmd, if s.live is .Some(_) { .Go(.Live) } else { .Record })
+    v.key(ui.KeyIn.Char { ch: ',' }, cmd, .Go(.Settings))
+    v.key(ui.KeyIn.Char { ch: 'k' }, cmd, .Go(.Ask))
+    if s.live is .Some(_) { v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods { cmd: true, shift: true }, .Highlight) }
+    if s.screen is .Settings { v.key(.Escape, ui.Mods {}, .LeaveSettings) }
+    if s.screen is .Live && !s.following { v.key(.Down, cmd, .Latest) }
+    if s.screen is .Meeting {
+        v.key(ui.KeyIn.Char { ch: '1' }, cmd, .Show(.Notes))
+        v.key(ui.KeyIn.Char { ch: '2' }, cmd, .Show(.Transcript))
+        v.key(ui.KeyIn.Char { ch: '3' }, cmd, .Show(.Insights))
+        v.key(ui.KeyIn.Char { ch: '4' }, cmd, .Show(.Ask))
+        v.key(ui.KeyIn.Char { ch: 'p' }, cmd, .PlayPause)
+        if s.confirming_delete { v.key(.Escape, ui.Mods {}, .CancelDelete) }
+        if s.picking_template { v.key(.Escape, ui.Mods {}, .PickTemplate) }
+    }
+}
+
+fn toast(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let pass = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 88.0 }, style: pass }) { mut v =>
+        let st = v.style(ui.Style {
+            overlay: true, blocks_input: false, radius: 10.0, squircle: true, pad: ui.Insets.xy(16.0, 10.0), fade_enter: true
+            bg: .Some(if k.dark { k.line } else { k.ink }), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.18
+        })
+        v.row("pill", ui.Box { w: .Hug, max_w: 520.0, style: st }) { mut v =>
+            v.text("t", s.toast, v.style(ui.Style { overlay: true, ..minutes.look.type_style(13.0, ui.FACE_MEDIUM, ui.Color.from_rgb(0xffffff, 1.0), 18.0) }))
+            v.describe_live_polite()
+        }
+    }
+}
+
+fn call_banner(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(k.tint(k.accent, 0.10)), pad: ui.Insets { left: 24.0, right: 16.0, top: 10.0, bottom: 10.0 } })
+    v.row("call", ui.Box { align: .Center, gap: 10.0, style: st }) { mut v =>
+        minutes.look.icon(mut v, "icon", "phone.fill", 13.0, k.accent)
+        minutes.look.write(mut v, "t", "You're on a call in ${s.call}.", 13.5, ui.FACE_MEDIUM, k.ink)
+        v.space()
+        minutes.look.button(mut v, "no", "Not now", "", .Plain, k, .IgnoreCall)
+        minutes.look.button(mut v, "yes", "Record", "", .Primary, k, .Record)
+    }
+}
+
+// Sidebar
+
+fn sidebar(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    if s.screen is .Settings { settings_sidebar(s, k, mut v); return }
+    let st = v.style(ui.Style { bg: .Some(k.side) })
+    v.col("side", ui.Box { w: minutes.look.pt(SIDE), h: .Fill, style: st }) { mut v =>
+        v.col("top", ui.Box { gap: 10.0, pad: ui.Insets { left: 14.0, right: 14.0, top: TOP, bottom: 12.0 } }) { mut v =>
+            record_button(s, k, mut v)
+            minutes.look.field(mut v, "search", "Search everything said", s.query, k) { move q => .Search(move q) }
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+            if s.query.trim().len() > 0 { results(s, k, mut v) } else { recent(s, k, mut v) }
+        }
+        minutes.look.rule(mut v, "rule", k)
+        v.col("foot", ui.Box { gap: 1.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            nav(mut v, "ask", "Ask your meetings", "sparkles", s.screen is .Ask, k, .Go(.Ask))
+            if s.tools.access.is_blocked() {
+                nav(mut v, "fix", "Fix permissions", "exclamationmark.triangle.fill", false, k, .GoSettings(.Permissions), true)
+            }
+            nav(mut v, "settings", "Settings", "gearshape", false, k, .Go(.Settings))
+        }
+    }
+}
+
+fn record_button(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    if s.live is .Some(l) {
+        // Red means sound is being recorded, so getting ready and waiting stay quiet.
+        let ink = if l.phase is .Recording { k.red } else { k.muted }
+        let st = v.style(ui.Style {
+            radius: 9.0, squircle: true, bg: .Some(ui.Color.over_srgb(k.side, ink, 0.12)), hover_bg: .Some(ui.Color.over_srgb(k.side, ink, 0.18)), pad: ui.Insets.xy(12.0, 0.0)
+        })
+        v.row("record", ui.Box { h: minutes.look.pt(38.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Go(.Live))
+            v.describe_click_label("Show the recording in progress")
+            v.rect("dot", ui.Box { w: minutes.look.pt(9.0), h: minutes.look.pt(9.0), style: v.style(ui.Style { radius: 4.5, bg: .Some(ink) }) })
+            minutes.look.write(mut v, "t", phase_name(l.phase), 13.0, ui.FACE_SEMIBOLD, ink)
+            v.space()
+            if l.phase.is_live() { minutes.look.write(mut v, "time", minutes.clock(l.meeting.duration), 12.5, ui.FACE_TABULAR_MONO, ink) }
+        }
+        return
+    }
+    v.row("record", ui.Box { gap: 6.0 }) { mut v =>
+        let st = v.style(ui.Style {
+            radius: 9.0, squircle: true, bg: .Some(k.fill), hover_bg: .Some(ui.Color.over_srgb(k.fill, ui.Color.from_rgb(0x000000, 1.0), 0.08))
+            pressed_bg: .Some(ui.Color.over_srgb(k.fill, ui.Color.from_rgb(0x000000, 1.0), 0.16))
+        })
+        v.row("start", ui.Box { h: minutes.look.pt(38.0), gap: 8.0, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.on_click(.Record)
+            v.describe_click_label("Start recording")
+            minutes.look.icon(mut v, "icon", "record.circle", 14.0, ui.Color.from_rgb(0xffffff, 1.0), 1u8)
+            minutes.look.write(mut v, "t", "Record", 13.5, ui.FACE_SEMIBOLD, ui.Color.from_rgb(0xffffff, 1.0))
+        }
+        let on = s.screen is .Guest
+        let side = v.style(ui.Style {
+            radius: 9.0, squircle: true, bg: .Some(ui.Color.over_srgb(k.side, k.ink, if on { 0.12 } else { 0.06 }))
+            hover_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.16))
+        })
+        v.row("guest", ui.Box { w: minutes.look.pt(38.0), h: minutes.look.pt(38.0), align: .Center, justify: .Center, style: side }) { mut v =>
+            v.on_click(.Go(.Guest))
+            v.describe_click_label("Send a notetaker to a meeting")
+            minutes.look.icon(mut v, "icon", "person.badge.plus", 15.0, k.ink, 1u8)
+        }
+    }
+}
+
+fn phase_name(p: minutes.Phase) -> str {
+    match p {
+        .Starting => "Starting"
+        .Downloading => "Getting speech model"
+        .Joining => "Ready to join"
+        .Waiting => "Waiting to be let in"
+        .Recording => "Recording"
+        .Paused => "Paused"
+        .Saving => "Saving"
+    }
+}
+
+fn nav(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, on: bool, k: minutes.look.Look, move msg: minutes.Msg, alert: bool = false) {
+    let ink = if on || alert { k.ink } else { k.muted }
+    v.row(key, ui.Box { h: minutes.look.pt(32.0), gap: 8.0, align: .Center, style: item_style(on, k, mut v) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        minutes.look.icon(mut v, "icon", symbol, 13.0, if alert { k.them } else { ink })
+        minutes.look.write(mut v, "t", label, 13.0, ui.FACE_MEDIUM, ink)
+    }
+}
+
+fn item_style(on: bool, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 8.0, squircle: true, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(if on { ui.Color.over_srgb(k.side, k.ink, 0.08) } else { k.side })
+        hover_bg: .Some(ui.Color.over_srgb(k.side, k.ink, if on { 0.10 } else { 0.045 })), pressed_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.12))
+    })
+}
+
+fn heading(mut v: ui.View<minutes.Msg>, key: str, text: str, k: minutes.look.Look) {
+    v.row(key, ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, bottom: 4.0 } }) { mut v =>
+        minutes.look.write(mut v, "t", text, 11.5, ui.FACE_SEMIBOLD, k.faint)
+    }
+}
+
+fn recent(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    if s.meetings.len() == 0 {
+        v.row("none", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+            minutes.look.write(mut v, "t", "Your meetings will appear here.", 12.5, ui.FACE_REGULAR, k.faint, 18.0)
+        }
+        return
+    }
+    let last = ""
+    for m in s.meetings {
+        let day = s.day(m.started)
+        if day != last { heading(mut v, "day-$day", day, k); last = day.clone() }
+        let on = s.screen is .Meeting && s.selected == m.id
+        let detail = s.time(m.started)
+        if m.duration > 0 { detail.push(" · ${minutes.span(m.duration)}") }
+        if s.is_writing(m.id) { detail = "Writing notes…" }
+        v.col("m-${m.id}", ui.Box { h: minutes.look.pt(50.0), gap: 3.0, justify: .Center, style: item_style(on, k, mut v) }) { mut v =>
+            v.on_click(.Open(m.id.clone()))
+            v.describe_click_label("${m.title}, $detail")
+            minutes.look.one_line(mut v, "title", m.title, 13.0, ui.FACE_MEDIUM, k.ink, SIDE - 40.0)
+            minutes.look.one_line(mut v, "detail", detail, 11.5, ui.FACE_REGULAR, k.muted, SIDE - 40.0)
+        }
+    }
+}
+
+fn results(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    if s.found.len() == 0 {
+        v.row("none", ui.Box { pad: ui.Insets.all(10.0) }) { mut v =>
+            minutes.look.write(mut v, "t", "Nothing matches “${s.query.trim()}”.", 12.5, ui.FACE_REGULAR, k.faint, 18.0)
+        }
+        return
+    }
+    heading(mut v, "count", if s.found.len() == 1 { "1 meeting" } else { "${s.found.len()} meetings" }, k)
+    for f in s.found {
+        let m = s.meetings[f.meeting]
+        let msg = if f.at is .Some(at) { minutes.Msg.OpenAt { id: m.id.clone(), at } } else { minutes.Msg.Open(m.id.clone()) }
+        let detail = if f.quote.len() > 0 { "“${f.quote}”" } else { s.when(m) }
+        v.col("f-${m.id}", ui.Box { h: minutes.look.pt(50.0), gap: 3.0, justify: .Center, style: item_style(s.selected == m.id && s.screen is .Meeting, k, mut v) }) { mut v =>
+            v.on_click(move msg)
+            v.describe_click_label(m.title)
+            minutes.look.one_line(mut v, "title", m.title, 13.0, ui.FACE_MEDIUM, k.ink, SIDE - 40.0)
+            minutes.look.one_line(mut v, "detail", detail, 11.5, ui.FACE_REGULAR, k.muted, SIDE - 40.0)
+        }
+    }
+}
+
+// First run
+
+fn home(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.scroll("home", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 32.0, right: 32.0, top: TOP + 28.0, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { max_w: 560.0, gap: 10.0 }) { mut v =>
+            minutes.look.write(mut v, "title", "Meetings, remembered", 28.0, ui.FACE_SEMIBOLD, k.ink)
+            minutes.look.write(mut v, "body", "Minutes records Zoom, Google Meet and any other call straight from your Mac. No bot joins. Speech is transcribed on this Mac and recordings stay here.", 14.5, ui.FACE_REGULAR, k.muted, 22.0)
+            v.spacer("g1", .Fill, minutes.look.pt(18.0))
+            minutes.look.write(mut v, "pick", "Who should write your notes?", 15.0, ui.FACE_SEMIBOLD, k.ink)
+            engines(s, k, mut v)
+            v.spacer("g2", .Fill, minutes.look.pt(14.0))
+            minutes.look.write(mut v, "ready", "When your next call starts, Minutes offers to record it. The first time, macOS asks for the microphone and for system audio, which is how Minutes hears you and everyone else. Let people know you are recording.", 13.5, ui.FACE_REGULAR, k.muted, 20.0)
+        }
+    }
+}
+
+/// The engine choices, shared by the first run and settings.
+fn engines(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.col("engines", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..minutes.ENGINES.len() {
+            let e = minutes.ENGINES[i]
+            let ready = s.tools.has(e)
+            let on = s.settings.chosen && s.settings.engine == e
+            let about = match e {
+                .Claude => if ready { "Uses your Claude subscription through Claude Code. The transcript is sent to Anthropic." } else { "Install Claude Code and sign in to use your Claude subscription." }
+                .ChatGpt => if ready { "Uses your ChatGPT subscription through Codex. The transcript is sent to OpenAI." } else { "Install Codex and sign in to use your ChatGPT subscription." }
+                .Apple => if ready { "Nothing leaves this Mac. Simple notes that can mix up details." } else { "Turn on Apple Intelligence in System Settings to use this." }
+                .Local => "Your own model in Ollama or LM Studio. Nothing leaves this Mac."
+            }
+            let st = v.style(ui.Style {
+                radius: 10.0, squircle: true, border_w: if on { 1.5 } else { 1.0 }, border: .Some(if on { k.accent } else { k.line }), pad: ui.Insets.xy(14.0, 11.0)
+                bg: .Some(if on { k.tint(k.accent, 0.07) } else { k.bg }), hover_bg: .Some(if on { k.tint(k.accent, 0.10) } else { k.card }), opacity: if ready { 1.0 } else { 0.6 }
+            })
+            v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: st }) { mut v =>
+                if ready { v.on_click(.UseEngine(e)); v.describe_radio(on) }
+                minutes.look.icon(mut v, "dot", if on { "checkmark.circle.fill" } else { "circle" }, 16.0, if on { k.accent } else { k.faint })
+                v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        minutes.look.write(mut v, "t", e.name(), 13.5, ui.FACE_SEMIBOLD, k.ink)
+                        if e.is_private() { tag(mut v, "private", "Private", k) }
+                    }
+                    minutes.look.write(mut v, "about", about, 12.5, ui.FACE_REGULAR, k.muted, 17.0)
+                }
+            }
+        }
+    }
+}
+
+fn tag(mut v: ui.View<minutes.Msg>, key: str, text: str, k: minutes.look.Look) {
+    v.row(key, ui.Box { w: .Hug, style: v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 2.0), bg: .Some(k.tint(k.accent, 0.13)) }) }) { mut v =>
+        minutes.look.write(mut v, "t", text, 10.5, ui.FACE_SEMIBOLD, k.accent)
+    }
+}
+
+// Sending a guest
+
+fn guest(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.scroll("guest", ui.Box { h: .Fill, pad: ui.Insets { left: 34.0, right: 34.0, top: 24.0, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { max_w: 560.0, gap: 10.0 }) { mut v =>
+            minutes.look.write(mut v, "title", "Send a notetaker", 20.0, ui.FACE_SEMIBOLD, k.ink)
+            minutes.look.write(mut v, "about", "For meetings you can't make. A guest joins Zoom or Google Meet, and Minutes records what it hears. Everyone can see it on the call. For calls you're on, use Record instead: it needs no guest.", 14.0, ui.FACE_REGULAR, k.muted, 21.0)
+            v.spacer("g", .Fill, minutes.look.pt(6.0))
+            minutes.look.write(mut v, "link-name", "Meeting link or invitation", 13.0, ui.FACE_SEMIBOLD, k.ink)
+            minutes.look.field(mut v, "link", "https://zoom.us/j/… or https://meet.google.com/…", s.link_draft, k) { move t => .LinkDraft(move t) }
+            v.on_key(.Enter, ui.Mods {}, .Join)
+            let found = minutes.meeting_link(s.link_draft)
+            if s.link_draft.trim().len() > 0 && found is .None { minutes.look.write(mut v, "bad", "That doesn't look like a Zoom or Google Meet link.", 12.5, ui.FACE_REGULAR, k.red) }
+            v.spacer("g2", .Fill, minutes.look.pt(4.0))
+            minutes.look.write(mut v, "name-name", "Its name on the call", 13.0, ui.FACE_SEMIBOLD, k.ink)
+            minutes.look.field(mut v, "name", "Notetaker (recording)", s.settings.guest_name, k) { move t => .GuestName(move t) }
+            minutes.look.write(mut v, "tell", "Keep it clear that this is a recorder.", 12.5, ui.FACE_REGULAR, k.muted)
+            v.spacer("g3", .Fill, minutes.look.pt(8.0))
+            if !s.tools.chrome {
+                minutes.look.write(mut v, "chrome", "This needs Google Chrome in your Applications folder.", 13.0, ui.FACE_MEDIUM, k.red)
+            } else {
+                v.row("go", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    let label = if found is .Some(l) { "Open ${l.1}" } else { "Open meeting" }
+                    if found is .Some(_) && s.live is .None && s.settings.guest_name.trim().len() > 0 {
+                        minutes.look.button(mut v, "join", label, "", .Primary, k, .Join)
+                    } else {
+                        v.row("off", ui.Box { w: .Hug, style: v.style(ui.Style { opacity: 0.45 }) }) { mut v => v.decorative(); minutes.look.button(mut v, "join", label, "", .Soft, k, .Go(.Guest)) }
+                    }
+                }
+                minutes.look.write(mut v, "next", "A Chrome window opens with the name filled in. You press Join, and the host lets it in. Some meetings refuse guests.", 12.5, ui.FACE_REGULAR, k.muted, 18.0)
+            }
+        }
+    }
+}
+
+// Recording
+
+fn live(s: minutes.State, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.Msg>) {
+    let .Some(l) = s.live else { return }
+    v.col("live", ui.Box.fill()) { mut v =>
+        v.row("head", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 28.0, right: 20.0, top: 22.0, bottom: 16.0 } }) { mut v =>
+            v.col("what", ui.Box { gap: 5.0 }) { mut v =>
+                minutes.look.one_line(mut v, "title", l.meeting.title, 20.0, ui.FACE_SEMIBOLD, k.ink, w - 400.0)
+                v.row("state", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                    let on = l.phase is .Recording
+                    v.rect("dot", ui.Box { w: minutes.look.pt(8.0), h: minutes.look.pt(8.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(if on { k.red } else { k.faint }) }) })
+                    minutes.look.write(mut v, "phase", phase_name(l.phase), 12.5, ui.FACE_MEDIUM, if on { k.red } else { k.muted })
+                    if l.phase.is_live() { minutes.look.write(mut v, "time", minutes.clock(l.meeting.duration), 12.5, ui.FACE_TABULAR_MONO, k.muted) }
+                    v.spacer("g", minutes.look.pt(6.0), minutes.look.pt(1.0))
+                    if l.meeting.attended { meter(mut v, "me", "You", l.level_me, k.me, k) }
+                    if l.phase.is_live() { meter(mut v, "them", if l.meeting.attended { "Them" } else { "Call" }, l.level_them, k.them, k) }
+                }
+            }
+            if l.phase is .Recording | .Paused {
+                minutes.look.icon_button(mut v, "pause", if l.phase is .Paused { "Resume" } else { "Pause" }, if l.phase is .Paused { "play.fill" } else { "pause.fill" }, k, .Pause)
+            }
+            if !s.following { minutes.look.button(mut v, "latest", "Latest", "arrow.down", .Soft, k, .Latest) }
+            if !(l.phase is .Saving) { minutes.look.button(mut v, "stop", if l.phase.is_live() { if l.meeting.attended { "End and write notes" } else { "Leave and write notes" } } else { "Cancel" }, if l.phase.is_live() { "stop.fill" } else { "" }, .Danger, k, .Stop) }
+        }
+        if l.warning.len() > 0 {
+            v.row("warning", ui.Box { gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(k.tint(k.them, 0.12)), pad: if l.blocked { ui.Insets { left: 28.0, right: 16.0, top: 6.0, bottom: 6.0 } } else { ui.Insets.xy(28.0, 9.0) } }) }) { mut v =>
+                minutes.look.icon(mut v, "icon", "exclamationmark.triangle.fill", 12.0, k.them)
+                minutes.look.write(mut v, "t", l.warning, 12.5, ui.FACE_MEDIUM, k.ink, 17.0)
+                if l.blocked {
+                    v.space()
+                    minutes.look.button(mut v, "fix", "Fix permissions", "", .Plain, k, .GoSettings(.Permissions))
+                }
+            }
+        }
+        if l.needs_access && l.meeting.app == "Zoom" {
+            v.row("access", ui.Box { gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(k.tint(k.accent, 0.08)), pad: ui.Insets { left: 28.0, right: 16.0, top: 6.0, bottom: 6.0 } }) }) { mut v =>
+                minutes.look.icon(mut v, "icon", "person.text.rectangle", 13.0, k.accent)
+                minutes.look.write(mut v, "t", "Minutes can show who is talking if you allow Accessibility.", 12.5, ui.FACE_MEDIUM, k.ink)
+                v.space()
+                minutes.look.button(mut v, "allow", "Allow", "", .Plain, k, .Allow(.Accessibility))
+            }
+        }
+        minutes.look.rule(mut v, "rule", k)
+        v.row("body", ui.Box.fill()) { mut v =>
+            v.scroll("transcript", ui.Box { h: .Fill, gap: 3.0, pad: ui.Insets { left: 28.0, right: 24.0, top: 18.0, bottom: 24.0 } }) { mut v =>
+                let shown = lines(s, l.meeting, .None, k, mut v)
+                for side in [(minutes.Who.Me, l.hearing_me.clone()), (minutes.Who.Them, l.hearing_them.clone())] {
+                    if side.1.len() == 0 { continue }
+                    v.row("hearing-${side.0}", ui.Box { pad: ui.Insets { left: 58.0, top: 4.0 } }) { mut v =>
+                        minutes.look.write(mut v, "t", side.1, 14.0, ui.FACE_REGULAR, k.faint, 21.0)
+                    }
+                }
+                if shown == 0 && l.hearing_me.len() + l.hearing_them.len() == 0 {
+                    let wait = match l.phase {
+                        .Starting => "Getting ready…"
+                        .Downloading => "Downloading Apple's speech model. This happens once."
+                        .Joining => "A Chrome window is open with your meeting. Press Join there, and Minutes takes over. Its microphone and camera are blocked."
+                        .Waiting => "Waiting for the host to let “${s.settings.guest_name}” in."
+                        .Paused => "Paused. Nothing is being recorded."
+                        .Saving => "Saving the recording…"
+                        .Recording => "Listening. Words appear here as people speak."
+                    }
+                    minutes.look.write(mut v, "wait", wait, 14.0, ui.FACE_REGULAR, k.faint, 21.0)
+                }
+            }
+            v.rect("edge", ui.Box { w: minutes.look.pt(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(k.line) }) })
+            live_notes(s, l, k, mut v)
+        }
+    }
+}
+
+fn meter(mut v: ui.View<minutes.Msg>, key: str, name: str, level: u64, color: ui.Color, k: minutes.look.Look) {
+    v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        minutes.look.write(mut v, "name", name, 11.5, ui.FACE_REGULAR, k.faint)
+        v.row("bars", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            for i in 0..5u64 {
+                let on = level > i * 18 + 6
+                v.rect("b$i", ui.Box { w: minutes.look.pt(3.0), h: minutes.look.pt(10.0), style: v.style(ui.Style { radius: 1.5, bg: .Some(if on { color } else { k.line }) }) })
+            }
+        }
+    }
+}
+
+fn live_notes(s: minutes.State, l: minutes.Live, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.col("notes", ui.Box { w: minutes.look.pt(312.0), h: .Fill, style: v.style(ui.Style { bg: .Some(k.card) }) }) { mut v =>
+        v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            minutes.look.write(mut v, "so-far", "So far", 12.0, ui.FACE_SEMIBOLD, k.muted)
+            if l.bullets.len() == 0 {
+                let why = if !s.settings.live_notes { "Live notes are off. You can turn them on in Settings." } else if !s.settings.chosen || !s.engine_ready() { "Pick who writes your notes in Settings to see them here as you talk." } else { "Key points show up here after a minute or so of conversation." }
+                minutes.look.write(mut v, "none", why, 12.5, ui.FACE_REGULAR, k.faint, 18.0)
+            }
+            for i in 0..l.bullets.len() { point(mut v, "b$i", l.bullets[i], .None, k, 13.0) }
+            v.spacer("gap", .Fill, minutes.look.pt(8.0))
+            minutes.look.write(mut v, "mine", "Your notes", 12.0, ui.FACE_SEMIBOLD, k.muted)
+            if l.meeting.marks.len() == 0 {
+                minutes.look.write(mut v, "hint", "Type below, or highlight a moment with ⇧⌘H. Both shape the final notes.", 12.5, ui.FACE_REGULAR, k.faint, 18.0)
+            }
+            for i in 0..l.meeting.marks.len() {
+                let m = l.meeting.marks[i]
+                v.row("k$i", ui.Box { gap: 8.0 }) { mut v =>
+                    minutes.look.write(mut v, "at", minutes.clock(m.at), 11.5, ui.FACE_TABULAR_MONO, k.accent, 18.0)
+                    if m.text.len() == 0 { minutes.look.write(mut v, "t", "Highlight", 13.0, ui.FACE_REGULAR, k.muted, 18.0) } else { minutes.look.write(mut v, "t", m.text, 13.0, ui.FACE_REGULAR, k.ink, 18.0) }
+                }
+            }
+        }
+        minutes.look.rule(mut v, "rule", k)
+        v.row("entry", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+            minutes.look.field(mut v, "note", "Add a note", s.note_draft, k) { move t => .NoteDraft(move t) }
+            v.on_key(.Enter, ui.Mods {}, .AddNote)
+            minutes.look.icon_button(mut v, "mark", "Highlight this moment", "bookmark", k, .Highlight, .Some(k.accent))
+        }
+    }
+}
+
+/// A bullet that wraps, with an optional time to jump to.
+fn point(mut v: ui.View<minutes.Msg>, key: str, text: str, at: Option<u64>, k: minutes.look.Look, size: f32) {
+    v.row(key, ui.Box { gap: 9.0 }) { mut v =>
+        v.col("dot", ui.Box { w: minutes.look.pt(5.0), pad: ui.Insets { top: size * 0.75 - 1.5 } }) { mut v =>
+            v.rect("d", ui.Box { w: minutes.look.pt(4.0), h: minutes.look.pt(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(k.faint) }) })
+        }
+        v.col("text", ui.Box { w: .Fill }) { mut v => minutes.look.write(mut v, "t", text, size, ui.FACE_REGULAR, k.ink, size * 1.5) }
+        if at is .Some(ms) { v.row("when", ui.Box { w: .Hug, pad: ui.Insets { top: 1.5 } }) { mut v => minutes.look.time_chip(mut v, "at", ms, k) } }
+    }
+}

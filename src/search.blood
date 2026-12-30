@@ -1,0 +1,56 @@
+/// Finds meetings by what was said, noted or titled.
+namespace minutes
+
+/// One matching meeting. `at` and `quote` point at the best line when the match was in the transcript.
+@derive(Eq, Show)
+pub struct Found { pub meeting: u64, pub score: u64, pub at: Option<u64> = .None, pub quote: str = "" }
+
+/// Words too common to help pick a meeting for a question.
+priv const COMMON: str = " a an and are about all any at be by can did do does for from had has have how i in is it last me meeting meetings my of on or our said say she he that the their them they this to us was we were what when where which who why will with you your "
+
+priv fn terms(query: str) -> Vec<str> {
+    let all = words(query)
+    let useful = [w.clone() for w in all if !COMMON.contains(" $w ")]
+    if useful.len() > 0 { useful } else { all }
+}
+
+/// How many of `terms` appear in `text`. A term also matches the start of a longer word.
+priv fn count(text: str, terms: [str]) -> u64 {
+    let have = words(text)
+    let n: u64 = 0
+    for t in terms {
+        for w in have { if w.starts_with(t) { n += 1; break } }
+    }
+    n
+}
+
+/// Meetings that mention the query, best first and then newest. With `every`, all words must appear somewhere.
+pub fn search(meetings: [Meeting], query: str, every: bool) -> Vec<Found> {
+    let want = terms(query)
+    let out: Vec<Found> = []
+    if want.len() == 0 { return out }
+    for i in 0..meetings.len() {
+        let m = meetings[i]
+        let body = "${m.title} ${m.them} ${m.notes.summary}"
+        for s in m.notes.sections { for p in s.points { body.push(" "); body.push(p.text) } }
+        for a in m.notes.actions { body.push(" ${a.owner} ${a.text}") }
+        for k in m.marks { body.push(" "); body.push(k.text) }
+        let score = count(m.title, want) * 6 + count(body, want) * 3
+        let best: u64 = 0
+        let at: Option<u64> = .None
+        let quote = ""
+        for l in m.lines {
+            if l.echo { continue }
+            let n = count(l.text, want)
+            if n > best { best = n; at = .Some(l.start); quote = l.text.clone() }
+            if every { body.push(" "); body.push(l.text) }
+        }
+        score += best * 2
+        if score == 0 || (every && count(body, want) < want.len()) { continue }
+        out.push(Found { meeting: i, score, at, quote })
+    }
+    out.sort_by { (a: Found, b: Found) -> Ordering =>
+        if a.score != b.score { b.score.cmp(a.score) } else { meetings[b.meeting].started.cmp(meetings[a.meeting].started) }
+    }
+    out
+}

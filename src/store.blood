@@ -1,0 +1,136 @@
+/// Saves meetings under `~/Library/Application Support/Minutes`, one folder each:
+///
+///     meetings/<id>/meeting.json   everything Minutes knows
+///     meetings/<id>/audio.m4a      the recording: you on the left, everyone else on the right
+///     meetings/<id>/events.jsonl   the live log, only while recording
+///
+/// The live log is what makes a crash harmless: a folder that still has one is rebuilt from it on launch.
+namespace minutes
+
+pub fn home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MINUTES_HOME") is .Some(dir) { return dir.clone() }
+    "${std.sys.Env.var("HOME") ?? "/tmp"}/Library/Application Support/Minutes"
+}
+
+/// One line of the helper's event log. Fields a given event does not use keep their defaults.
+@derive(Eq, Show, std.Json)
+pub struct Event {
+    pub t: str = ""
+    pub who: str = ""
+    pub a: u64 = 0
+    pub b: u64 = 0
+    pub text: str = ""
+    pub code: str = ""
+    pub state: str = ""
+    pub app: str = ""
+    pub file: str = ""
+    pub me: u64 = 0
+    pub them: u64 = 0
+    pub at: u64 = 0
+    pub ms: u64 = 0
+    pub on: bool = false
+    pub name: str = ""
+    pub names: Vec<str> = []
+}
+
+pub fn Event.line(e: Event) -> Line {
+    Line { who: if e.who == "me" { .Me } else { .Them }, start: e.a, end: e.b, text: e.text.clone() }
+}
+
+/// Reads complete lines appended to a file since the last call.
+pub struct Tail { path: str, at: u64 = 0, partial: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub fn Tail.new(path: str) -> Tail { Tail { path: path.clone() } }
+
+pub fn Tail.next(mut t: Tail) -> Vec<Event> needs { std.sys.Fs } {
+    let events: Vec<Event> = []
+    try {
+        if !std.sys.Fs.exists(t.path)? { return events }
+        let fd = std.sys.Fs.open(t.path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        while t.at < size {
+            let n = std.sys.Fs.read_at(fd, t.at, size - t.at, mut t.partial)?
+            if n == 0 { break }
+            t.at += n
+        }
+    } catch { std.sys.IoError { .. } => return events }
+    let bytes = t.partial.view_of()
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        let line = std.text.from_utf8_lossy(bytes[start..i])
+        start = i + 1
+        // A line that does not parse is from a newer helper or a torn write; the rest are still good.
+        if (try std.json.decode<Event>(line)) is .Ok(e) { events.push(e.clone()) }
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[start..bytes.len()])
+    t.partial = move rest
+    events
+}
+
+pub fn meeting_dir(root: str, id: str) -> str { "$root/meetings/$id" }
+
+pub fn save_meeting(root: str, m: Meeting) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = meeting_dir(root, m.id)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic("$dir/meeting.json", std.json.encode(m))?
+}
+
+/// Rebuilds a meeting from the live log of a recording that never finished.
+pub fn recover(mut m: Meeting, events: [Event]) {
+    m.lines = []
+    let talks: Vec<Talk> = []
+    for e in events {
+        match e.t {
+            "people" | "talk" => m.meet(mut talks, e)
+            "final" => add_line(mut m.lines, e.line())
+            "level" => m.duration = std.num.max(m.duration, e.at)
+            "saved" => m.duration = e.ms
+            _ => {}
+        }
+    }
+    name_lines(mut m, talks, 0)
+    if m.lines.len() > 0 { m.duration = std.num.max(m.duration, m.lines[m.lines.len() - 1].end) }
+}
+
+/// Every saved meeting, newest first, and the ones whose recording was cut short.
+pub fn load_meetings(root: str) -> (Vec<Meeting>, Vec<str>) needs { std.sys.Fs } {
+    let meetings: Vec<Meeting> = []
+    let cut_short: Vec<str> = []
+    let entries = std.sys.Fs.list("$root/meetings") catch { std.sys.IoError { .. } => return ([], []) }
+    for entry in entries {
+        let dir = meeting_dir(root, entry.name)
+        let json = std.sys.Fs.read_text("$dir/meeting.json") catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let m = std.json.decode<Meeting>(json) catch { std.json.Bad { .. } => continue }
+        let log = "$dir/events.jsonl"
+        if std.sys.Fs.exists(log) ?? false {
+            let tail = Tail.new(log)
+            recover(mut m, tail.next())
+            cut_short.push(m.id.clone())
+        }
+        meetings.push(move m)
+    }
+    meetings.sort_by { (a: Meeting, b: Meeting) -> Ordering => b.started.cmp(a.started) }
+    (meetings, cut_short)
+}
+
+pub fn load_settings(root: str) -> Settings needs { std.sys.Fs } {
+    let json = std.sys.Fs.read_text("$root/settings.json") catch { std.sys.IoError { .. } | std.Malformed { .. } => return Settings.fresh() }
+    std.json.decode<Settings>(json) ?? Settings.fresh()
+}
+
+pub fn save_settings(root: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.write_atomic("$root/settings.json", std.json.format_pretty(std.json.encode(s)) ?? "{}")?
+}
+
+/// Appends one command for a running helper. One that is already gone has nothing left to obey.
+pub fn send_command(path: str, command: str) needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "$command\n")?
+    } catch { std.sys.IoError { .. } => {} }
+}

@@ -1,0 +1,136 @@
+/// Runs programs in the background without blocking the window. Each job owns a folder: `in` is its input,
+/// `out` and `err` what it printed, and `exit` appears, complete, once it is done.
+namespace minutes
+
+pub struct Tools {
+    /// The Swift helper beside this program.
+    pub helper: str
+    /// The login shell's PATH; apps opened from Finder get a bare one that misses `claude` and `codex`.
+    pub path: str = "/usr/bin:/bin"
+    pub claude: bool = false
+    pub codex: bool = false
+    /// Apple's on-device model is ready, and how many tokens it can read at once.
+    pub apple: bool = false
+    pub apple_context: u64 = 4_096
+    /// Ways of learning who is talking besides the Zoom app: the Chrome extension, a guest, and Zoom's cloud.
+    pub extension: bool = false
+    pub chrome: bool = false
+    pub cloud: bool = false
+    pub my_name: str = ""
+    pub access: Grants = Grants {}
+}
+
+pub fn Tools.has(t: Tools, e: Engine) -> bool {
+    match e { .Claude => t.claude, .ChatGpt => t.codex, .Apple => t.apple, .Local => true }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Done { Running, Ok, Failed }
+
+priv fn sh(script: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", script.clone(), "minutes"] { std.sys.arg(mut cmd, a.clone()) }
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+/// Starts `argv` detached, with `input` on stdin. The program and its arguments are passed as words, never
+/// through the shell, so nothing in a meeting title can run.
+pub fn start_job(dir: str, input: str, argv: [str]) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/in", input)?
+    let args: Vec<str> = [dir.clone()]
+    for a in argv { args.push(a.clone()) }
+    sh("d=\"$$1\"; shift; umask 077; ( cd \"$$d\"; \"$$@\" <in >out 2>err; echo $$? >exit.part; mv exit.part exit ) </dev/null >/dev/null 2>&1 &", args)?
+}
+
+pub fn job_state(dir: str) -> Done needs { std.sys.Fs } {
+    match (std.sys.Fs.read_text("$dir/exit") ?? "").trim() { "" => .Running, "0" => .Ok, _ => .Failed }
+}
+
+/// Starts the helper beside the app. It leaves on its own once this process is gone.
+pub fn start_helper(t: Tools, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let all: Vec<str> = [t.helper.clone()]
+    for a in args { all.push(a.clone()) }
+    sh("\"$$@\" --parent \"$$PPID\" </dev/null >/dev/null 2>&1 &", all)?
+}
+
+/// The command that sends `dir/in` to an engine and prints its answer.
+///
+/// Claude and ChatGPT go through their own command-line apps, so they use the subscription the user already
+/// signed in with. API keys in the environment are dropped, because they would quietly bill per token.
+/// Both run with no tools and an empty working folder.
+pub fn engine_command(s: Settings, t: Tools, system: str, dir: str) -> Vec<str> {
+    let env = ["/usr/bin/env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "-u", "OPENAI_API_KEY", "-u", "CLAUDECODE", "PATH=${t.path}"]
+    let argv: Vec<str> = [a.clone() for a in env]
+    match s.engine {
+        .Claude => {
+            for a in ["claude", "-p", "--output-format", "text", "--model", s.claude_model.clone(), "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", system.clone()] { argv.push(a.clone()) }
+        }
+        .ChatGpt => {
+            for a in ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "--color", "never", "-c", "project_doc_max_bytes=0", "-c", "web_search=\"disabled\"", "--no-subagents"] { argv.push(a.clone()) }
+            for f in ["shell_tool", "apps", "browser_use", "computer_use", "image_generation", "plugins", "goals"] { argv.push("--disable"); argv.push(f.clone()) }
+            argv.push("-")
+        }
+        .Apple => argv = [t.helper.clone(), "generate", "--system", "$dir/system"]
+        .Local => {
+            argv = ["/usr/bin/curl", "-sS", "--fail-with-body", "--max-time", "600", "-H", "Content-Type: application/json", "--data-binary", "@-", "${s.local_url}/chat/completions"]
+        }
+    }
+    argv
+}
+
+@derive(std.Json) priv struct ChatMessage { role: str, content: str }
+@derive(std.Json) priv struct ChatRequest { model: str, messages: Vec<ChatMessage>, stream: bool = false }
+@derive(std.Json) priv struct ChatChoice { message: ChatMessage }
+@derive(std.Json) priv struct ChatReply { choices: Vec<ChatChoice> }
+
+/// Asks the chosen engine. The answer is read back with `answer`.
+pub fn ask_engine(s: Settings, t: Tools, dir: str, prompt: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all(dir)?
+    let input = prompt.clone()
+    match s.engine {
+        .Apple => std.sys.write_text("$dir/system", SYSTEM)?
+        .ChatGpt => input = "$SYSTEM\n\n$prompt"
+        .Local => input = std.json.encode(ChatRequest {
+            model: s.local_model.clone()
+            messages: [ChatMessage { role: "system", content: SYSTEM }, ChatMessage { role: "user", content: prompt.clone() }]
+        })
+        .Claude => {}
+    }
+    start_job(dir, input, engine_command(s, t, SYSTEM, dir))?
+}
+
+/// What a finished engine said, or why it could not.
+pub fn answer(engine: Engine, dir: str) -> Result<str, str> needs { std.sys.Fs } {
+    let out = std.sys.Fs.read_text("$dir/out") ?? ""
+    if job_state(dir) is .Failed {
+        let err = std.sys.Fs.read_text("$dir/err") ?? ""
+        return .Err(explain(engine, "$err\n$out"))
+    }
+    if engine is .Local {
+        let reply = std.json.decode<ChatReply>(out) catch { std.json.Bad { .. } => return .Err("The local server sent something Minutes could not read.") }
+        if reply.choices.len() == 0 { return .Err("The local server sent an empty answer.") }
+        return .Ok(reply.choices[0].message.content.trim())
+    }
+    if out.trim().len() == 0 { return .Err("${engine.name()} sent an empty answer.") }
+    .Ok(out.trim())
+}
+
+/// A failure in words the user can act on.
+fn explain(engine: Engine, output: str) -> str {
+    let low = std.text.lower(output)
+    if engine is .Local && (low.contains("couldn't connect") || low.contains("could not connect") || low.contains("failed to connect")) {
+        return "Nothing is answering at the local server address. Start Ollama or LM Studio, then try again."
+    }
+    if low.contains("not logged in") || low.contains("please run /login") || low.contains("401") || low.contains("authentication") {
+        return if engine is .Claude { "Claude is signed out. Run `claude` in Terminal and sign in, then try again." } else { "ChatGPT is signed out. Run `codex login` in Terminal, then try again." }
+    }
+    if low.contains("usage limit") || low.contains("rate limit") || low.contains("limit reached") {
+        return "Your ${engine.name()} plan has reached its limit for now. Try later or pick another engine."
+    }
+    if low.contains("command not found") || low.contains("no such file") { return "${engine.name()} is not installed." }
+    let last = ""
+    for l in output.lines() { if l.trim().len() > 0 { last = l.trim() } }
+    if last.len() == 0 { "${engine.name()} stopped without an answer." } else { "${engine.name()}: ${clip(last, 160)}" }
+}

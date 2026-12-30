@@ -1,0 +1,250 @@
+/// Settings, one pane at a time. It is a place of its own: the sidebar changes color and lists the panes under
+/// a large title, and the options sit in cards, so it never passes for a meeting.
+namespace minutes.view
+
+const MODELS: [str; 3] = ["haiku", "sonnet", "opus"]
+const MODEL_NAMES: [str; 3] = ["Haiku", "Sonnet", "Opus"]
+
+fn pane_name(p: minutes.Pane) -> str {
+    match p { .Notes => "Notes", .Recording => "Recording", .Permissions => "Permissions", .Names => "Speaker names", .Zoom => "Zoom cloud", .Topics => "Topics" }
+}
+
+fn pane_symbol(p: minutes.Pane) -> str {
+    match p { .Notes => "pencil.line", .Recording => "waveform", .Permissions => "checkmark.shield", .Names => "person.2", .Zoom => "cloud", .Topics => "tag" }
+}
+
+fn settings_sidebar(s: minutes.State, base: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let k = minutes.look.Look { side: ui.Color.over_srgb(base.side, base.accent, if base.dark { 0.12 } else { 0.13 }), ..base }
+    v.col("side", ui.Box { w: minutes.look.pt(SIDE), h: .Fill, style: v.style(ui.Style { bg: .Some(k.side) }) }) { mut v =>
+        v.col("top", ui.Box { gap: 14.0, pad: ui.Insets { left: 14.0, right: 14.0, top: TOP, bottom: 14.0 } }) { mut v =>
+            v.row("head", ui.Box { gap: 10.0, align: .Center, h: minutes.look.pt(38.0) }) { mut v =>
+                let st = v.style(ui.Style {
+                    radius: 9.0, squircle: true, bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.07)), hover_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.12)), pressed_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.17))
+                })
+                v.row("back", ui.Box { w: minutes.look.pt(32.0), h: minutes.look.pt(32.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                    v.on_click(.LeaveSettings)
+                    v.describe_click_label("Back to meetings")
+                    minutes.look.icon(mut v, "icon", "chevron.left", 13.0, k.ink, 2u8)
+                }
+                minutes.look.write(mut v, "t", "Settings", 21.0, ui.FACE_SEMIBOLD, k.ink)
+                v.describe_heading()
+            }
+            // Starting a recording can wait, but one in progress must stay in sight.
+            if s.live is .Some(_) { record_button(s, k, mut v) }
+        }
+        v.scroll("panes", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+            for i in 0..minutes.PANES.len() { pane_row(minutes.PANES[i], i, s, k, mut v) }
+        }
+    }
+}
+
+fn pane_row(p: minutes.Pane, i: u64, s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let on = p == s.pane
+    let ink = if on { ui.Color.from_rgb(0xffffff, 1.0) } else { k.ink }
+    let st = v.style(ui.Style {
+        radius: 8.0, squircle: true, pad: ui.Insets.xy(10.0, 0.0), bg: .Some(if on { k.fill } else { k.side })
+        hover_bg: .Some(if on { k.fill } else { ui.Color.over_srgb(k.side, k.ink, 0.06) }), pressed_bg: .Some(if on { k.fill } else { ui.Color.over_srgb(k.side, k.ink, 0.12) })
+    })
+    v.row("pane$i", ui.Box { h: minutes.look.pt(36.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.GoSettings(p))
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.describe_click_label(pane_name(p))
+        minutes.look.icon(mut v, "icon", pane_symbol(p), 14.0, ink)
+        minutes.look.write(mut v, "t", pane_name(p), 13.5, ui.FACE_MEDIUM, ink)
+        if p is .Permissions && s.tools.access.is_blocked() {
+            v.space()
+            minutes.look.icon(mut v, "alert", "exclamationmark.triangle.fill", 12.0, if on { ink } else { k.them })
+        }
+    }
+}
+
+fn settings(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(if k.dark { k.bg } else { k.side }) })
+    // Each pane has its own key, so opening one starts it at the top.
+    v.scroll("settings-${s.pane}", ui.Box { h: .Fill, style: ground, pad: ui.Insets { left: 34.0, right: 34.0, top: 24.0, bottom: 48.0 } }) { mut v =>
+        v.col("page", ui.Box { max_w: 640.0, gap: 12.0 }) { mut v =>
+            v.row("title", ui.Box { pad: ui.Insets { bottom: 4.0 } }) { mut v =>
+                minutes.look.write(mut v, "t", pane_name(s.pane), 20.0, ui.FACE_SEMIBOLD, k.ink)
+                v.describe_heading()
+            }
+            match s.pane {
+                .Notes => notes_pane(s, k, mut v)
+                .Recording => recording_pane(s, k, mut v)
+                .Permissions => permissions_pane(s, k, mut v)
+                .Names => names_pane(s, k, mut v)
+                .Zoom => zoom_pane(s, k, mut v)
+                .Topics => topics_pane(s, k, mut v)
+            }
+        }
+    }
+}
+
+/// A card holding options that belong together.
+fn group(mut v: ui.View<minutes.Msg>, key: str, k: minutes.look.Look, body: (mut ui.View<minutes.Msg>) -> ()) {
+    let st = v.style(ui.Style { radius: 12.0, squircle: true, bg: .Some(if k.dark { k.card } else { k.bg }), border_w: 1.0, border: .Some(k.line) })
+    v.col(key, ui.Box { gap: 8.0, pad: ui.Insets.xy(16.0, 10.0), style: st }) { mut v => body(mut v) }
+}
+
+fn notes_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    minutes.look.write(mut v, "who", "Who writes your notes", 14.0, ui.FACE_SEMIBOLD, k.ink)
+    engines(s, k, mut v)
+    group(mut v, "options", k) { mut v =>
+        if s.settings.chosen && s.settings.engine is .Claude {
+            row(mut v, "model", "Claude model", "Haiku is quickest. Opus is the most careful.", k) { mut v =>
+                let at: u64 = 1
+                for i in 0..MODELS.len() { if MODELS[i] == s.settings.claude_model { at = i } }
+                ui.kit.segments(mut v, "pick", MODEL_NAMES, at, 210.0, k.theme()) { i => .ClaudeModel(MODELS[i].clone()) }
+            }
+            minutes.look.rule(mut v, "r1", k)
+        }
+        if s.settings.chosen && s.settings.engine is .Local {
+            row(mut v, "url", "Server address", "Ollama uses port 11434 and LM Studio uses 1234.", k) { mut v => minutes.look.field(mut v, "f", "http://localhost:11434/v1", s.settings.local_url, k) { move t => .LocalUrl(move t) } }
+            row(mut v, "local-model", "Model name", "As the server lists it.", k) { mut v => minutes.look.field(mut v, "f", "llama3.1", s.settings.local_model, k) { move t => .LocalModel(move t) } }
+            minutes.look.rule(mut v, "r2", k)
+        }
+        row(mut v, "live", "Notes while you talk", "Refreshes the key points about once a minute during a call.", k) { mut v => minutes.look.toggle(mut v, "s", "Notes while you talk", s.settings.live_notes, k, .ToggleLiveNotes) }
+    }
+}
+
+fn recording_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    group(mut v, "options", k) { mut v =>
+        row(mut v, "auto", "Record calls automatically", "Starts and stops with Zoom, Meet, Teams, Slack and FaceTime calls. Make sure everyone knows they are being recorded.", k) { mut v => minutes.look.toggle(mut v, "s", "Record calls automatically", s.settings.auto_record, k, .ToggleAutoRecord) }
+        minutes.look.rule(mut v, "r1", k)
+        row(mut v, "lang", "Spoken language", "A code such as en-US, es-ES or de-DE.", k) { mut v => minutes.look.field(mut v, "f", "en-US", s.settings.locale, k) { move t => .Language(move t) } }
+        minutes.look.rule(mut v, "r2", k)
+        row(mut v, "vocab", "Names and jargon", "Separate with commas. Helps get them spelled right.", k) { mut v => minutes.look.field(mut v, "f", "Priya, Kubernetes, ARR", s.settings.vocabulary, k) { move t => .Vocabulary(move t) } }
+    }
+}
+
+/// What macOS allows, checked again every couple of seconds while this is open, and the shortest way to fix
+/// anything that is missing.
+fn permissions_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let g = s.tools.access
+    let (symbol, ink, text) = if g.can_record() {
+        ("checkmark.circle.fill", k.accent, "Minutes can record both sides of your calls.")
+    } else if g.is_blocked() {
+        ("exclamationmark.triangle.fill", k.them, "Something is turned off, so recordings will be missing part of the call.")
+    } else {
+        ("info.circle", k.muted, "Allow these now, or macOS will ask when you first record.")
+    }
+    v.row("summary", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+        minutes.look.icon(mut v, "icon", symbol, 14.0, ink)
+        minutes.look.write(mut v, "t", text, 13.5, ui.FACE_MEDIUM, k.ink, 19.0)
+        v.describe_live_polite()
+    }
+    section(mut v, "needed-title", "Needed to record", k)
+    group(mut v, "needed", k) { mut v =>
+        access_row(s, .Microphone, "Microphone", "Hears your side of the call.", "Switch on Minutes in the Microphone list.", k, mut v)
+        minutes.look.rule(mut v, "r1", k)
+        access_row(s, .SystemAudio, "System audio", "Hears everyone else on the call.", "Switch on Minutes under System Audio Recording Only.", k, mut v)
+    }
+    section(mut v, "extra-title", "Optional", k)
+    group(mut v, "extra", k) { mut v =>
+        access_row(s, .Accessibility, "Accessibility", "Puts names on the people talking in the Zoom app.", if g.accessibility is .Add {
+            "Puts names on the people talking in Zoom. Press + and pick Minutes under Recently Requested. Click Choose Apps, then choose only Zoom, set to At Any Time."
+        } else { "Switch on Minutes in the Accessibility list. If it is already on, remove it with the minus button, then come back here." }, k, mut v)
+        minutes.look.rule(mut v, "r1", k)
+        access_row(s, .Notifications, "Notifications", "Offers to record when a call starts.", "Allow notifications for Minutes, and choose Banners or Alerts.", k, mut v)
+    }
+}
+
+/// The name of the card below it, set apart from whatever is above.
+fn section(mut v: ui.View<minutes.Msg>, key: str, text: str, k: minutes.look.Look) {
+    v.row(key, ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v => minutes.look.write(mut v, "t", text, 14.0, ui.FACE_SEMIBOLD, k.ink) }
+}
+
+/// One permission. `fix` replaces `about` once the user has to go to System Settings.
+fn access_row(s: minutes.State, a: minutes.Access, name: str, about: str, fix: str, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let grant = s.tools.access.of(a)
+    v.row(a.word(), ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        let (symbol, ink) = match grant {
+            .Granted => ("checkmark.circle.fill", k.accent)
+            .Denied => ("exclamationmark.triangle.fill", k.them)
+            .Ask | .Add | .Unknown => ("circle.dashed", k.faint)
+        }
+        minutes.look.icon(mut v, "state", symbol, 17.0, ink)
+        row(mut v, "row", name, if grant is .Denied | .Add { fix } else { about }, k) { mut v => access_control(s, a, k, mut v) }
+    }
+}
+
+fn access_control(s: minutes.State, a: minutes.Access, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    match s.tools.access.of(a) {
+        .Granted => minutes.look.write(mut v, "on", "Allowed", 13.0, ui.FACE_MEDIUM, k.accent)
+        .Denied => minutes.look.button(mut v, "open", "Open System Settings", "", .Soft, k, .Allow(a))
+        .Add if s.pane is .Permissions => minutes.look.button(mut v, "open", "Open System Settings", "", .Soft, k, .Allow(a))
+        .Ask | .Add => minutes.look.button(mut v, "allow", "Allow", "", if a is .Microphone | .SystemAudio { .Primary } else { .Soft }, k, .Allow(a))
+        .Unknown => minutes.look.write(mut v, "later", "macOS asks when needed", 13.0, ui.FACE_REGULAR, k.muted)
+    }
+}
+
+fn names_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    minutes.look.write(mut v, "about", "Your microphone is always you. These let Minutes put names on everyone else.", 13.0, ui.FACE_REGULAR, k.muted, 19.0)
+    group(mut v, "options", k) { mut v =>
+        row(mut v, "names-zoom", "In the Zoom app", "Reads names and who is talking from Zoom's window, using the Accessibility permission.", k) { mut v =>
+            access_control(s, .Accessibility, k, mut v)
+        }
+        minutes.look.rule(mut v, "r1", k)
+        row(mut v, "names-meet", "In Google Meet", if s.tools.extension { "The Chrome extension is talking to Minutes." } else { "Uses a small Chrome extension. In the Chrome window that opens, turn on Developer mode, then drag in the folder Minutes shows you." }, k) { mut v =>
+            if s.tools.extension { ready(mut v, "Connected", k) } else { minutes.look.button(mut v, "install", "Set up", "", .Soft, k, .InstallExtension) }
+        }
+    }
+}
+
+fn ready(mut v: ui.View<minutes.Msg>, text: str, k: minutes.look.Look) {
+    v.row("ready", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        minutes.look.icon(mut v, "icon", "checkmark.circle.fill", 13.0, k.accent)
+        minutes.look.write(mut v, "t", text, 13.0, ui.FACE_MEDIUM, k.accent)
+    }
+}
+
+/// Connecting a Zoom account. The details come from an app the user makes for themselves in Zoom's marketplace.
+fn zoom_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    group(mut v, "options", k) { mut v =>
+        if s.tools.cloud {
+            row(mut v, "zoom-on", "Connected", if s.is_running(.Sync) { "Looking for new recordings…" } else { "New recordings with a transcript arrive by themselves, with Zoom's speaker names." }, k) { mut v =>
+                minutes.look.button(mut v, "sync", "Check now", "", .Plain, k, .ZoomSync)
+                minutes.look.button(mut v, "off", "Disconnect", "", .Soft, k, .ZoomDisconnect)
+            }
+        } else {
+            minutes.look.write(mut v, "zoom-about", "For meetings you host on a paid Zoom plan with cloud recording. Zoom records, and Minutes fetches the transcript with everyone's names. You need a Server-to-Server OAuth app from marketplace.zoom.us; the README has the steps.", 12.5, ui.FACE_REGULAR, k.muted, 18.0)
+            minutes.look.field(mut v, "zoom-1", "Account ID", s.zoom_account, k) { move t => .ZoomAccount(move t) }
+            minutes.look.field(mut v, "zoom-2", "Client ID", s.zoom_client, k) { move t => .ZoomClient(move t) }
+            minutes.look.field(mut v, "zoom-3", "Client secret", s.zoom_secret, k) { move t => .ZoomSecret(move t) }
+            v.row("zoom-go", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                if s.is_running(.Connect) {
+                    ui.kit.spinner(mut v, "spin", 14.0, k.accent)
+                    minutes.look.write(mut v, "t", "Asking Zoom…", 13.0, ui.FACE_REGULAR, k.muted)
+                } else if s.zoom_account.len() > 0 && s.zoom_client.len() > 0 && s.zoom_secret.len() > 0 {
+                    minutes.look.button(mut v, "connect", "Connect Zoom", "", .Primary, k, .ZoomConnect)
+                }
+            }
+        }
+        if s.zoom_problem.len() > 0 { minutes.look.write(mut v, "zoom-problem", s.zoom_problem, 12.5, ui.FACE_MEDIUM, k.red, 18.0) }
+    }
+}
+
+fn topics_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    minutes.look.write(mut v, "about", "Insights shows when each of these comes up.", 13.0, ui.FACE_REGULAR, k.muted, 19.0)
+    group(mut v, "options", k) { mut v =>
+        for i in 0..s.settings.trackers.len() {
+            let t = s.settings.trackers[i]
+            v.row("t$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.row("n", ui.Box { w: minutes.look.pt(140.0) }) { mut v => minutes.look.field(mut v, "name", "Topic", t.name, k) { move x => .TrackerName { i, text: move x } } }
+                v.row("w", ui.Box { w: .Fill }) { mut v => minutes.look.field(mut v, "words", "Words and phrases, separated by commas", t.words, k) { move x => .TrackerWords { i, text: move x } } }
+                minutes.look.icon_button(mut v, "x", "Remove ${t.name}", "xmark", k, .RemoveTracker(i))
+            }
+        }
+        v.row("add", ui.Box { w: .Hug }) { mut v => minutes.look.button(mut v, "b", "Add topic", "plus", .Soft, k, .AddTracker) }
+    }
+}
+
+/// A setting: its name and what it does, with the control on the right.
+fn row(mut v: ui.View<minutes.Msg>, key: str, name: str, about: str, k: minutes.look.Look, control: (mut ui.View<minutes.Msg>) -> ()) {
+    v.row(key, ui.Box { gap: 20.0, align: .Center, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            minutes.look.write(mut v, "name", name, 13.5, ui.FACE_MEDIUM, k.ink)
+            minutes.look.write(mut v, "about", about, 12.5, ui.FACE_REGULAR, k.muted, 17.0)
+        }
+        v.row("control", ui.Box { w: minutes.look.pt(230.0), justify: .End }) { mut v => control(mut v) }
+    }
+}

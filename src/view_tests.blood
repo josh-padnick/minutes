@@ -1,0 +1,117 @@
+/// Drives the real views and update function without a window or any outside program.
+namespace minutes
+
+priv fn demo() -> State {
+    let m = Meeting {
+        id: "m1", title: "Pilot review", started: 1_798_461_000_000, duration: 600_000, app: "Zoom", written_by: "Claude"
+        lines: [Line { who: .Me, start: 0, end: 4_000, text: "Shall we launch?" }, Line { who: .Them, start: 5_000, end: 9_000, text: "Yes, on Friday." }]
+        notes: parse_notes("# Pilot review\n## Summary\nLaunch is on.\n## Key points\n- Friday [0:05]\n## Action items\n- You: Tell the team [0:05]")
+    }
+    State { root: "/r", tools: Tools { helper: "/none", claude: true }, settings: Settings { engine: .Claude, chosen: true, ..Settings.fresh() }, meetings: [move m], selected: "m1", screen: .Meeting, now: 1_798_461_900_000 }
+}
+
+/// Clicks a node in a headless window, then redraws.
+priv fn click(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, id: ui.Id) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    assert w.rect_of(id) is .Some(_)
+    let sent: Vec<Msg> = []
+    w.input_with(mut sent, .Activate { id }, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+    assert sent.len() == 1
+    let cmds = ui.Cmds.new<Msg>()
+    for msg in move sent { update(mut s, msg, mut cmds) }
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+}
+
+test "tabs, check boxes and settings respond to clicks and are saved" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        let w = ui.Scene.open<Msg>(512, 1120.0, 740.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let page = main_area().child("meeting").child("notes").child("page")
+        click(mut w, mut sh, mut s, page.child("actions").index(0).child("box"))
+        assert s.meetings[0].notes.actions[0].done
+        assert load_meetings("/r").0[0].notes.actions[0].done
+
+        for (key, tab) in [("transcript", Tab.Transcript), ("insights", Tab.Insights), ("ask", Tab.Ask), ("notes", Tab.Notes)] {
+            click(mut w, mut sh, mut s, main_area().child("meeting").child("head").child("tabs").child(key))
+            assert s.tab == tab
+        }
+        click(mut w, mut sh, mut s, ui.key("window").child("root").child("side").child("foot").child("settings"))
+        assert s.screen == .Settings
+        click(mut w, mut sh, mut s, main_area().child("settings-Pane.Notes").child("page").child("options").child("live").child("control").child("s"))
+        assert !load_settings("/r").live_notes
+
+        let panes = ui.key("window").child("root").child("side").child("panes")
+        for i in 0..PANES.len() {
+            click(mut w, mut sh, mut s, panes.child("pane$i"))
+            assert s.pane == PANES[i]
+        }
+        click(mut w, mut sh, mut s, ui.key("window").child("root").child("side").child("top").child("head").child("back"))
+        assert s.screen == .Meeting && s.tab == .Notes
+    }
+}
+
+test "renaming focuses the title field" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        let w = ui.Scene.open<Msg>(512, 1120.0, 740.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        click(mut w, mut sh, mut s, main_area().child("meeting").child("head").child("title-row").child("name"))
+        assert s.renaming && w.rect_of(title_field()) is .Some(_)
+    }
+}
+
+test "the live transcript follows new words until the user scrolls up" {
+    let s = demo()
+    let long = Meeting { id: "live", title: "Call", started: 0 }
+    for i in 0..80u64 { long.lines.push(Line { who: if i % 2 == 0 { .Me } else { .Them }, start: i * 5_000, end: i * 5_000 + 4_000, text: "Line number $i of a long call." }) }
+    s.live = .Some(Live { meeting: move long, phase: .Recording, log: Tail.new("/none"), heard: 0 })
+    s.screen = .Live
+    let w = ui.Scene.open<Msg>(2_048, 1120.0, 740.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+    let id = live_transcript()
+    assert w.scroll_of(id) == 0.0
+    s.follow(mut w)
+    let bottom = w.scroll_of(id)
+    assert bottom > 1_000.0 && s.following
+
+    let _ = w.eph.scroll_by(id, -300.0, bottom, w.now_ns)
+    s.follow(mut w)
+    assert !s.following && w.scroll_of(id) == bottom - 300.0
+    s.follow(mut w)
+    assert w.scroll_of(id) == bottom - 300.0
+
+    let _ = w.eph.scroll_by(id, 300.0, bottom, w.now_ns)
+    s.follow(mut w)
+    assert s.following
+}
+
+test "dates read the way people say them" {
+    let s = State { root: "", tools: Tools { helper: "" }, settings: Settings {}, now: 1_798_461_900_000 }
+    assert s.when(Meeting { id: "", title: "", started: 1_798_461_000_000 }) == "Today, 12:30 PM"
+    assert s.day(1_798_461_000_000 - 86_400_000) == "Yesterday"
+    assert s.day(1_798_461_000_000 - 7 * 86_400_000) == "Mon, Dec 21"
+    assert s.day(1_798_461_000_000 - 370 * 86_400_000) == "Tue, Dec 23, 2025"
+}
+
+test "the text cursor is as tall as the text, not the field" {
+    let s = demo()
+    s.screen = .Settings
+    s.pane = .Recording
+    let w = ui.Scene.open<Msg>(512, 1120.0, 740.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+    let field = main_area().child("settings-Pane.Recording").child("page").child("options").child("vocab").child("control").child("f")
+    let .Some(box) = w.rect_of(field) else { assert false; return }
+    w.input_with(mut s, .Down { x: box.x + 20.0, y: box.y + 17.0 }, { s, mut v => minutes.view.draw(s, mut v) }, { mut _s, move _msg, move cmds => move cmds })
+    w.input_with(mut s, .Up { x: box.x + 20.0, y: box.y + 17.0 }, { s, mut v => minutes.view.draw(s, mut v) }, { mut _s, move _msg, move cmds => move cmds })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+    let cursors = [p.mark.at for p in w.slab.shown.field_paints if p.caret_ink]
+    assert cursors.len() == 1
+    assert box.h == 34.0 && cursors[0].h == 18.0 && cursors[0].y == 8.0
+}

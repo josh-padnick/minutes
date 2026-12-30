@@ -1,0 +1,56 @@
+/// The macOS permissions Minutes uses, and what macOS has said about each.
+namespace minutes
+
+@derive(Copy, Eq, Show)
+pub enum Access { Microphone, SystemAudio, Accessibility, Notifications }
+
+/// `Ask` means macOS will show its question. After `Denied`, only System Settings can change the answer. With `Add`,
+/// macOS never asks: the user adds Minutes in System Settings.
+@derive(Copy, Eq, Show)
+pub enum Grant { Unknown, Ask, Add, Denied, Granted }
+
+@derive(Copy, Eq, Show)
+pub struct Grants {
+    pub microphone: Grant = .Unknown
+    pub audio: Grant = .Unknown
+    pub accessibility: Grant = .Unknown
+    pub notifications: Grant = .Unknown
+}
+
+pub fn Grants.of(g: Grants, a: Access) -> Grant {
+    match a { .Microphone => g.microphone, .SystemAudio => g.audio, .Accessibility => g.accessibility, .Notifications => g.notifications }
+}
+
+/// Whether a recording gets both sides of a call.
+pub fn Grants.can_record(g: Grants) -> bool { g.microphone is .Granted && g.audio is .Granted }
+
+/// Something recording needs was turned off, so it stays broken until the user fixes it.
+pub fn Grants.is_blocked(g: Grants) -> bool { g.microphone is .Denied || g.audio is .Denied }
+
+/// The helper's word for a permission.
+pub fn Access.word(a: Access) -> str {
+    match a { .Microphone => "microphone", .SystemAudio => "audio", .Accessibility => "accessibility", .Notifications => "notifications" }
+}
+
+/// Where System Settings keeps it.
+pub fn Access.address(a: Access) -> str {
+    let privacy = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_"
+    match a {
+        .Microphone => "${privacy}Microphone"
+        .SystemAudio => "${privacy}ScreenCapture"
+        .Accessibility => "${privacy}Accessibility"
+        .Notifications => "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.joshpadnick.minutes"
+    }
+}
+
+@derive(std.Json) priv struct GrantWords { microphone: str = "", audio: str = "", accessibility: str = "", notifications: str = "" }
+
+priv fn grant(word: str) -> Grant {
+    match word { "granted" => .Granted, "denied" => .Denied, "ask" => .Ask, "add" => .Add, _ => .Unknown }
+}
+
+/// Reads what the helper printed. Anything unreadable is `Unknown`, never `Granted`.
+pub fn read_grants(out: str) -> Grants {
+    let w = std.json.decode<GrantWords>(out) ?? GrantWords {}
+    Grants { microphone: grant(w.microphone), audio: grant(w.audio), accessibility: grant(w.accessibility), notifications: grant(w.notifications) }
+}

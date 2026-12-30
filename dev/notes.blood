@@ -1,0 +1,5 @@
+namespace minutes.gallery.notes_tool
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.desktop.Host.Live } { minutes.gallery.notes()? }
+}

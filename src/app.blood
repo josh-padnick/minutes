@@ -1,0 +1,1156 @@
+/// The application: its state, the messages that change it, and what each one does. Views only read `State`
+/// and send `Msg`; everything that touches files or programs happens here.
+namespace minutes
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Home, Meeting, Live, Guest, Ask, Settings }
+
+/// The parts of Settings.
+@derive(Copy, Eq, Show)
+pub enum Pane { Notes, Recording, Permissions, Names, Zoom, Topics }
+
+pub const PANES: [Pane; 6] = [.Notes, .Recording, .Permissions, .Names, .Zoom, .Topics]
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Notes, Transcript, Insights, Ask }
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Starting, Downloading, Joining, Waiting, Recording, Paused, Saving }
+
+pub fn Phase.is_live(p: Phase) -> bool { p is .Recording | .Paused }
+
+/// The recording in progress.
+pub struct Live {
+    pub meeting: Meeting
+    pub phase: Phase = .Starting
+    log: Tail
+    /// Words still being recognized on each side.
+    pub hearing_me: str = ""
+    pub hearing_them: str = ""
+    pub level_me: u64 = 0
+    pub level_them: u64 = 0
+    pub warning: str = ""
+    /// The warning is about a permission, so Settings can fix it.
+    pub blocked: bool = false
+    /// The running notes, and how much of the transcript they cover.
+    pub bullets: Vec<str> = []
+    covered: u64 = 0
+    refreshed: u64 = 0
+    /// Monotonic time of the helper's last sign of life.
+    heard: u64
+    /// Minutes started this by itself when a call began, so it also stops when the call ends.
+    from_call: bool = false
+    talks: Vec<Talk> = []
+    /// Zoom's names are out of reach until the user allows Accessibility.
+    pub needs_access: bool = false
+}
+
+pub struct Player {
+    pub meeting: str
+    dir: str
+    log: Tail
+    pub at: u64
+    pub playing: bool = true
+}
+
+/// What a background job is for.
+@derive(Eq)
+pub enum Work {
+    /// Checks what this Mac can do.
+    Probe
+    /// Reads the login shell's PATH and finds the engines on it.
+    Look
+    Encode { meeting: str }
+    Notes { meeting: str }
+    /// One part of a transcript too long for the model.
+    Part { meeting: str }
+    Bullets { meeting: str, covered: u64 }
+    Ask { meeting: str }
+    AskAll
+    Clip { path: str }
+    /// Checks which ways of learning names are ready.
+    Names
+    /// Checks what macOS allows.
+    Permissions
+    /// Shows macOS's question and waits for the answer.
+    Allow
+    InstallExtension
+    Connect
+    Sync
+    Quiet
+}
+
+pub struct Task { id: u64, dir: str, work: Work, engine: Engine, started: u64 }
+
+/// Notes being written from a transcript in several parts.
+struct Relay { meeting: str, parts: Vec<str>, done: Vec<str> = [] }
+
+pub struct State {
+    pub root: str
+    pub tools: Tools
+    pub settings: Settings
+    pub meetings: Vec<Meeting> = []
+    pub screen: Screen = .Home
+    pub pane: Pane = .Notes
+    /// Where Settings was opened from.
+    before: Screen = .Home
+    /// The open meeting's id.
+    pub selected: str = ""
+    pub tab: Tab = .Notes
+    pub query: str = ""
+    pub found: Vec<Found> = []
+    pub live: Option<Live> = .None
+    pub player: Option<Player> = .None
+    pub rate: u64 = 100
+    tasks: Vec<Task> = []
+    relays: Vec<Relay> = []
+    next_task: u64 = 0
+    watch: Option<Tail> = .None
+    /// The app that is in a call right now, and whether the user waved the offer away.
+    pub call: str = ""
+    pub call_ignored: bool = false
+    pub note_draft: str = ""
+    pub ask_draft: str = ""
+    pub chat: Vec<Exchange> = []
+    pub toast: str = ""
+    toast_until: u64 = 0
+    /// Problems writing notes, by meeting id.
+    pub problems: Map<str, str> = Map.new()
+    pub picking_template: bool = false
+    pub confirming_delete: bool = false
+    pub link_draft: str = ""
+    /// Zoom account details being typed. They go to the keychain, never to settings.
+    pub zoom_account: str = ""
+    pub zoom_client: str = ""
+    pub zoom_secret: str = ""
+    pub zoom_problem: str = ""
+    synced: u64 = 0
+    checked: u64 = 0
+    pub renaming: bool = false
+    pub dark: bool = false
+    /// Wall clock in milliseconds and the local offset from UTC in seconds, for date labels.
+    pub now: i64 = 0
+    pub zone: i64 = 0
+    /// Monotonic nanoseconds.
+    pub clock: u64 = 0
+    quitting: bool = false
+    /// The live transcript keeps up with the newest words.
+    pub following: bool = true
+    scroll: f32 = 0.0
+}
+
+@derive(Eq)
+pub enum Msg {
+    Tick
+    Go(Screen)
+    GoSettings(Pane)
+    LeaveSettings
+    Open(str)
+    /// Opens a meeting's transcript at a moment.
+    OpenAt { id: str, at: u64 }
+    Show(Tab)
+    Search(str)
+    Record
+    Pause
+    Stop
+    NoteDraft(str)
+    AddNote
+    Highlight
+    Rename(str)
+    StartRename
+    EndRename
+    NameThem(str)
+    NamePerson { i: u64, text: str }
+    LinkDraft(str)
+    Join
+    GuestName(str)
+    /// Asks macOS for a permission, or opens System Settings when only that can help.
+    Allow(Access)
+    InstallExtension
+    ZoomAccount(str)
+    ZoomClient(str)
+    ZoomSecret(str)
+    ZoomConnect
+    ZoomDisconnect
+    ZoomSync
+    PickTemplate
+    UseTemplate(str)
+    WriteNotes
+    Check(u64)
+    AskDraft(str)
+    Send
+    Suggest(str)
+    PlayPause
+    Seek(u64)
+    Rate
+    CopyNotes
+    CopyTranscript
+    CopyText(str)
+    Export
+    AskDelete
+    CancelDelete
+    Delete
+    Clip(u64)
+    Mark(u64)
+    Unmark(u64)
+    UseEngine(Engine)
+    ClaudeModel(str)
+    LocalUrl(str)
+    LocalModel(str)
+    Vocabulary(str)
+    Language(str)
+    ToggleLiveNotes
+    ToggleAutoRecord
+    TrackerName { i: u64, text: str }
+    TrackerWords { i: u64, text: str }
+    AddTracker
+    RemoveTracker(u64)
+    /// Scrolls the live transcript back to the newest words.
+    Latest
+    IgnoreCall
+    Quit
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+// `Option` payloads are borrowed read-only, so changing one takes it out and puts it back.
+
+fn State.edit_live(mut s: State, change: |mut Live| -> ()) {
+    if s.live.take() is .Some(l) {
+        let live = move l
+        change(mut live)
+        s.live = .Some(move live)
+    }
+}
+
+fn State.edit_player(mut s: State, change: |mut Player| -> ()) {
+    if s.player.take() is .Some(p) {
+        let player = move p
+        change(mut player)
+        s.player = .Some(move player)
+    }
+}
+
+/// The recording's meeting changed in a way worth keeping if the app dies.
+fn State.save_live(s: State) needs { std.sys.Fs } {
+    if s.live is .Some(l) { save_meeting(s.root, l.meeting) ?? () }
+}
+
+// Reading state
+
+pub fn State.index_of(s: State, id: str) -> Option<u64> {
+    for i in 0..s.meetings.len() { if s.meetings[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn State.is_writing(s: State, id: str) -> bool {
+    for t in s.tasks {
+        match t.work {
+            .Notes { meeting } | .Part { meeting } => if meeting == id { return true }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub fn State.is_running(s: State, work: Work) -> bool {
+    for t in s.tasks { if t.work == work { return true } }
+    false
+}
+
+pub fn State.is_encoding(s: State, id: str) -> bool {
+    for t in s.tasks { if t.work is .Encode { meeting } && meeting == id { return true } }
+    false
+}
+
+pub fn State.is_busy(s: State) -> bool { s.live is .Some(_) || s.player is .Some(_) || s.tasks.len() > 0 || s.toast.len() > 0 }
+
+/// How far into `id` playback is, when it is loaded in the player.
+pub fn State.position(s: State, id: str) -> Option<u64> {
+    if s.player is .Some(p) && p.meeting == id { .Some(p.at) } else { .None }
+}
+
+pub fn State.engine_ready(s: State) -> bool { s.tools.has(s.settings.engine) }
+
+/// `Today`, `Yesterday`, `Mon, Dec 21`, or with the year when it is not this one.
+pub fn State.day(s: State, ms: i64) -> str {
+    let then = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, s.zone).date
+    let today = std.time.at_offset(std.time.Timestamp { ns: s.now * 1_000_000 }, s.zone).date
+    let ago = std.time.days_from_civil(today) - std.time.days_from_civil(then)
+    if ago == 0 { return "Today" }
+    if ago == 1 { return "Yesterday" }
+    let label = "${std.time.weekday_short(std.time.weekday(then))}, ${std.time.month_short(then.month)} ${then.day.to_u64()}"
+    if then.year != today.year { label.push(", ${then.year}") }
+    label
+}
+
+/// `2:05 PM`.
+pub fn State.time(s: State, ms: i64) -> str {
+    let t = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, s.zone).time
+    let h = t.hour.to_u64()
+    let m = t.minute.to_u64()
+    let half = if h < 12 { "AM" } else { "PM" }
+    let hour = if h % 12 == 0 { 12 } else { h % 12 }
+    if m < 10 { "$hour:0$m $half" } else { "$hour:$m $half" }
+}
+
+pub fn State.when(s: State, m: Meeting) -> str { "${s.day(m.started)}, ${s.time(m.started)}" }
+
+// Starting up
+
+pub fn boot(helper: str) -> State needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let root = home()
+    let s = State { root: root.clone(), tools: Tools { helper: helper.clone() }, settings: load_settings(root) }
+    s.read_clock()
+    let (meetings, cut_short) = load_meetings(root)
+    s.meetings = move meetings
+    let _ = std.sys.Fs.remove_tree("$root/jobs") ?? ()
+    for id in cut_short { s.finish_recovery(id) }
+    if s.meetings.len() > 0 {
+        s.screen = .Meeting
+        s.selected = s.meetings[0].id.clone()
+    }
+    s.run(.Probe, "", [s.tools.helper.clone(), "probe"])
+    s.run(.Names, "", [s.tools.helper.clone(), "names"])
+    s.check_access()
+    // A login shell knows where the user installed things. The marks survive anything a profile prints.
+    let shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
+    s.run(.Look, "", [shell, "-lic", "printf '\\n@path %s\\n' \"$$PATH\"; command -v claude >/dev/null && echo '@claude'; command -v codex >/dev/null && echo '@codex'; [ \"$$(defaults read -g AppleInterfaceStyle 2>/dev/null)\" = Dark ] && echo '@dark'; true"])
+    s.start_watching()
+    s
+}
+
+fn State.read_clock(mut s: State) needs { std.sys.Clock } {
+    s.clock = std.sys.Clock.now()
+    let wall = std.sys.Clock.wall()
+    s.now = wall.ns / 1_000_000
+    s.zone = std.sys.Clock.zone_offset(wall) ?? s.zone
+}
+
+/// Finishes a recording the app never got to close: keep the rebuilt transcript, compress the audio.
+fn State.finish_recovery(mut s: State, id: str) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(i) = s.index_of(id) else { return }
+    s.save(i)
+    let dir = meeting_dir(s.root, id)
+    std.sys.Fs.remove("$dir/events.jsonl") ?? ()
+    std.sys.Fs.remove("$dir/control") ?? ()
+    if std.sys.Fs.exists("$dir/audio.pcm") ?? false {
+        s.run(.Encode { meeting: id.clone() }, "", [s.tools.helper.clone(), "finalize", "--dir", dir])
+    }
+}
+
+fn State.start_watching(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let log = "${s.root}/jobs/calls.jsonl"
+    try {
+        std.sys.Fs.make_dir_all("${s.root}/jobs")?
+        start_helper(s.tools, ["watch", "--events", log.clone()])?
+        s.watch = .Some(Tail.new(log))
+    } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => s.say("Minutes cannot tell when calls start. Use Record instead.") }
+}
+
+// Doing things
+
+fn State.say(mut s: State, text: str) {
+    s.toast = text.clone()
+    s.toast_until = s.clock + (4 + text.len() / 25) * SECOND
+}
+
+fn State.save(mut s: State, i: u64) needs { std.sys.Fs } {
+    save_meeting(s.root, s.meetings[i]) catch { std.sys.IoError { .. } => s.say("Could not save this meeting. Check that your disk has space.") }
+}
+
+fn State.save_settings(mut s: State) needs { std.sys.Fs } {
+    save_settings(s.root, s.settings) catch { std.sys.IoError { .. } => s.say("Could not save settings.") }
+}
+
+fn State.job_dir(mut s: State) -> str {
+    s.next_task += 1
+    "${s.root}/jobs/${s.next_task}"
+}
+
+/// Runs a program in the background; `finish` picks up the result.
+fn State.run(mut s: State, move work: Work, input: str, argv: [str]) needs { std.sys.Fs, std.sys.Process } {
+    let dir = s.job_dir()
+    try { start_job(dir, input, argv)? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("Could not start a background task."); return } }
+    s.tasks.push(Task { id: s.next_task, dir, work: move work, engine: s.settings.engine, started: s.clock })
+}
+
+/// Sends `prompt` to the user's engine in the background.
+fn State.think(mut s: State, move work: Work, prompt: str) needs { std.sys.Fs, std.sys.Process } {
+    let dir = s.job_dir()
+    try { ask_engine(s.settings, s.tools, dir, prompt)? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("Could not start ${s.settings.engine.name()}."); return } }
+    s.tasks.push(Task { id: s.next_task, dir, work: move work, engine: s.settings.engine, started: s.clock })
+}
+
+/// How much transcript fits in one request, in bytes. Speech runs near four bytes a token, and the
+/// on-device model needs room left for instructions and its answer.
+fn State.capacity(s: State) -> u64 {
+    match s.settings.engine {
+        .Claude | .ChatGpt => 500_000
+        .Apple => std.num.max(s.tools.apple_context * 2, 6_000)
+        .Local => 24_000
+    }
+}
+
+pub fn State.write_notes(mut s: State, id: str) needs { std.sys.Fs, std.sys.Process } {
+    if s.is_writing(id) { return }
+    let .Some(i) = s.index_of(id) else { return }
+    let m = s.meetings[i].clone()
+    if !m.has_words() { return }
+    let _ = s.problems.remove(id)
+    let text = transcript_text(m, 0)
+    let parts = chunks(text, s.capacity())
+    if parts.len() == 1 {
+        s.think(.Notes { meeting: id.clone() }, notes_prompt(m, s.when(m), text))
+        return
+    }
+    s.relays.retain { r => r.meeting != id }
+    let first = part_prompt(m, parts[0], 1, parts.len())
+    s.relays.push(Relay { meeting: id.clone(), parts: move parts })
+    s.think(.Part { meeting: id.clone() }, first)
+}
+
+/// One part is condensed: send the next, or write the notes from all of them.
+fn State.continue_relay(mut s: State, id: str, text: str) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(i) = s.index_of(id) else { return }
+    let m = s.meetings[i].clone()
+    let r: u64 = 0
+    while r < s.relays.len() && s.relays[r].meeting != id { r += 1 }
+    if r == s.relays.len() { return }
+    s.relays[r].done.push(text.clone())
+    let n = s.relays[r].done.len()
+    let total = s.relays[r].parts.len()
+    if n < total {
+        let next = part_prompt(m, s.relays[r].parts[n], n + 1, total)
+        s.think(.Part { meeting: id.clone() }, next)
+        return
+    }
+    let all = clip(std.text.join(s.relays[r].done, "\n"), s.capacity())
+    s.relays.retain { x => x.meeting != id }
+    s.think(.Notes { meeting: id.clone() }, notes_prompt(m, s.when(m), all))
+}
+
+// Recording
+
+fn State.record(mut s: State, from_call: bool) needs { std.sys.Fs, std.sys.Process } { s.start_recording(from_call, "", s.call.clone()) }
+
+/// Starts recording this Mac, or, given `link`, a guest that goes to that meeting.
+fn State.start_recording(mut s: State, from_call: bool, link: str, app: str) needs { std.sys.Fs, std.sys.Process } {
+    if s.live is .Some(_) { s.screen = .Live; return }
+    s.stop_player()
+    let title = if app == "Zoom" { "Zoom call" } else if app == "Google Meet" { "Google Meet call" } else if app.len() > 0 { "Call in $app" } else { "New meeting" }
+    let m = Meeting { id: "${s.now}", title, started: s.now, app: app.clone(), attended: link.len() == 0, template: s.settings.template.clone() }
+    let dir = meeting_dir(s.root, m.id)
+    try {
+        // Saved before anything is recorded, so even a crash in the first second leaves a meeting behind.
+        save_meeting(s.root, m)?
+        std.sys.write_text("$dir/control", "")?
+        std.sys.write_text("$dir/events.jsonl", "")?
+        let args: Vec<str> = ["record", "--dir", dir.clone(), "--locale", s.settings.locale.clone(), "--vocabulary", s.settings.vocabulary.clone()]
+        if link.len() > 0 { for a in ["--guest", link.clone(), "--guest-name", s.settings.guest_name.clone()] { args.push(a.clone()) } }
+        start_helper(s.tools, args)?
+    } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("Could not start recording. Check that your disk has space."); return } }
+    s.live = .Some(Live { meeting: move m, log: Tail.new("$dir/events.jsonl"), heard: s.clock, refreshed: s.clock, from_call })
+    s.note_draft = ""
+    s.call_ignored = true
+    s.following = true
+    s.scroll = 0.0
+    s.screen = .Live
+}
+
+fn State.command(s: State, word: str) needs { std.sys.Fs } {
+    if s.live is .Some(l) { send_command("${meeting_dir(s.root, l.meeting.id)}/control", word) }
+}
+
+fn State.stop(mut s: State) needs { std.sys.Fs } {
+    s.command("stop")
+    let clock = s.clock
+    s.edit_live { mut l => l.phase = .Saving; l.heard = clock }
+}
+
+/// Takes in what the helper heard. Returns whether the recording is over.
+fn Live.listen(mut l: Live, clock: u64) -> bool needs { std.sys.Fs } {
+    let over = false
+    let named = false
+    for e in l.log.next() {
+        l.heard = clock
+        match e.t {
+            "partial" => if e.who == "me" { l.hearing_me = e.text.clone() } else { l.hearing_them = e.text.clone() }
+            "final" => {
+                if e.who == "me" { l.hearing_me = "" } else { l.hearing_them = "" }
+                add_line(mut l.meeting.lines, e.line())
+                named = true
+            }
+            "people" | "talk" => { l.meeting.meet(mut l.talks, e); named = true }
+            "access" => l.needs_access = !e.on
+            "level" => { l.level_me = e.me; l.level_them = e.them; l.meeting.duration = e.at }
+            "state" => match e.state {
+                "recording" => if !(l.phase is .Saving) { l.phase = .Recording }
+                "paused" => { l.phase = .Paused; l.level_me = 0; l.level_them = 0 }
+                "downloading" => l.phase = .Downloading
+                "joining" => l.phase = .Joining
+                "waiting" => l.phase = .Waiting
+                "finishing" => l.phase = .Saving
+                _ => {}
+            }
+            "warn" | "error" => { l.warning = e.text.clone(); l.blocked = e.code == "microphone_denied" || e.code == "system_silent" }
+            "saved" => l.meeting.duration = e.ms
+            "end" => over = true
+            _ => {}
+        }
+    }
+    // Names trail the words by a second or two, so only the newest lines can still change.
+    let n = l.meeting.lines.len()
+    if named { name_lines(mut l.meeting, l.talks, if n > 12 { n - 12 } else { 0 }) }
+    // The helper reports several times a second while recording, so a long silence means it is gone.
+    let limit = match l.phase { .Recording => 10, .Saving => 90, .Paused | .Joining | .Waiting => std.u64.MAX / SECOND, _ => 600 }
+    over || (clock - l.heard) / SECOND > limit
+}
+
+/// The recording is over: file it, and start on the notes.
+fn State.file_recording(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(l) = std.mem.take(mut s.live) else { return }
+    let m = l.meeting.clone()
+    name_lines(mut m, l.talks, 0)
+    let id = m.id.clone()
+    let dir = meeting_dir(s.root, id)
+    let was_zoom = m.app == "Zoom"
+    if !m.has_words() && m.marks.len() == 0 && m.duration < 5_000 {
+        std.sys.Fs.remove_tree(dir) ?? ()
+        s.say(if l.warning.len() > 0 { l.warning.clone() } else { "Nothing was recorded." })
+        s.screen = if s.selected.len() > 0 { .Meeting } else { .Home }
+        return
+    }
+    s.meetings.insert(0, move m) ?? ()
+    s.finish_recovery(id)
+    s.refresh_search()
+    s.open(id)
+    if l.warning.len() > 0 { s.say(l.warning) }
+    if was_zoom { s.synced = 0 }
+    if s.settings.chosen && s.engine_ready() { s.write_notes(id) }
+}
+
+/// Refreshes the running notes when enough new has been said.
+fn State.refresh_bullets(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    if !s.settings.live_notes || !s.settings.chosen || !s.engine_ready() { return }
+    for t in s.tasks { if t.work is .Bullets { .. } { return } }
+    let (id, prompt, covered) = {
+        let .Some(l) = s.live else { return }
+        if !(l.phase is .Recording) || (s.clock - l.refreshed) / SECOND < 45 { return }
+        let fresh = transcript_text(l.meeting, l.covered)
+        if fresh.len() < 400 { return }
+        let until = l.meeting.lines[l.meeting.lines.len() - 1].start + 1
+        (l.meeting.id.clone(), live_prompt(l.bullets, clip(fresh, s.capacity())), until)
+    }
+    let clock = s.clock
+    s.edit_live { mut l => l.refreshed = clock }
+    s.think(.Bullets { meeting: id, covered }, prompt)
+}
+
+// Playing
+
+fn State.stop_player(mut s: State) needs { std.sys.Fs } {
+    if s.player is .Some(p) { send_command("${p.dir}/control", "stop") }
+    s.player = .None
+}
+
+fn State.play(mut s: State, at: u64) needs { std.sys.Fs, std.sys.Process } {
+    let id = s.selected.clone()
+    if s.player is .Some(p) && p.meeting == id {
+        send_command("${p.dir}/control", "seek $at")
+        if !p.playing { send_command("${p.dir}/control", "resume") }
+        s.edit_player { mut p => p.at = at; p.playing = true }
+        return
+    }
+    s.stop_player()
+    let file = "${meeting_dir(s.root, id)}/audio.m4a"
+    if !(std.sys.Fs.exists(file) ?? false) {
+        s.say(if s.is_encoding(id) { "The recording is still being saved." } else { "This meeting has no recording." })
+        return
+    }
+    let dir = s.job_dir()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/control", "")?
+        start_helper(s.tools, ["play", "--file", file, "--control", "$dir/control", "--events", "$dir/events", "--at", "$at", "--rate", rate_text(s.rate)])?
+        s.player = .Some(Player { meeting: id, dir: dir.clone(), log: Tail.new("$dir/events"), at })
+    } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => s.say("Could not play this recording.") }
+}
+
+/// `150` as `1.5`.
+pub fn rate_text(rate: u64) -> str {
+    if rate % 100 == 0 { "${rate / 100}" } else if rate % 10 == 0 { "${rate / 100}.${rate % 100 / 10}" } else { "${rate / 100}.${rate % 100}" }
+}
+
+// Finishing background work
+
+fn State.finish(mut s: State, move t: Task) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    let ok = job_state(t.dir) is .Ok
+    match move t.work {
+        .Probe => {
+            let out = std.sys.Fs.read_text("${t.dir}/out") ?? ""
+            let p = std.json.decode<Probe>(out) ?? Probe {}
+            s.tools.apple = p.model
+            if p.context > 0 { s.tools.apple_context = p.context }
+            if !p.speech { s.say("This Mac cannot transcribe on device. Minutes needs macOS 26 and Apple silicon.") }
+        }
+        .Look => {
+            for line in (std.sys.Fs.read_text("${t.dir}/out") ?? "").lines() {
+                if line.starts_with("@path ") { s.tools.path = line[6..line.len()].clone() }
+                if line == "@claude" { s.tools.claude = true }
+                if line == "@codex" { s.tools.codex = true }
+                if line == "@dark" { s.dark = true }
+            }
+        }
+        .Encode { .. } | .Quiet => {}
+        .Names => {
+            let r = std.json.decode<Ready>(std.sys.Fs.read_text("${t.dir}/out") ?? "") ?? Ready {}
+            s.tools.extension = r.extension
+            s.tools.chrome = r.chrome
+            s.tools.cloud = r.cloud
+            s.tools.my_name = r.me
+        }
+        .Permissions | .Allow => if ok { s.tools.access = read_grants(std.sys.Fs.read_text("${t.dir}/out") ?? "") }
+        .InstallExtension => {
+            if ok {
+                ui.desktop.reveal_file((std.sys.Fs.read_text("${t.dir}/out") ?? "").trim()) ?? ()
+                s.run(.Quiet, "", ["/usr/bin/open", "-a", "Google Chrome", "chrome://extensions"])
+            } else { s.say("Could not set up the Chrome extension.") }
+        }
+        .Connect => {
+            if ok {
+                s.tools.cloud = true
+                s.zoom_account = ""
+                s.zoom_client = ""
+                s.zoom_secret = ""
+                s.settings.zoom_since = std.time.format_date(std.time.utc(std.time.Timestamp { ns: s.now * 1_000_000 }).date)
+                s.save_settings()
+                s.say("Zoom is connected")
+            } else { s.zoom_problem = last_line(std.sys.Fs.read_text("${t.dir}/err") ?? "") }
+        }
+        .Sync => {
+            s.zoom_problem = if ok { "" } else { last_line(std.sys.Fs.read_text("${t.dir}/err") ?? "") }
+            // Whatever arrived before a failure is still worth keeping.
+            s.take_zoom()
+        }
+        .Clip { path } => {
+            if ok { ui.desktop.reveal_file(path) catch { _ => s.say("Clip saved.") } } else { s.say("Could not save that clip.") }
+        }
+        .Notes { meeting } => match answer(t.engine, t.dir) {
+            .Ok(text) => s.take_notes(meeting, text, t.engine)
+            .Err(why) => s.problems.insert(meeting, why)
+        }
+        .Part { meeting } => match answer(t.engine, t.dir) {
+            .Ok(text) => s.continue_relay(meeting, text)
+            .Err(why) => s.problems.insert(meeting, why)
+        }
+        .Bullets { meeting, covered } => {
+            // Running notes are a bonus; a failed refresh just waits for the next one.
+            let .Ok(text) = answer(t.engine, t.dir) else { return }
+            let fresh = parse_bullets(text)
+            if fresh.len() == 0 { return }
+            s.edit_live { mut l => if l.meeting.id == meeting { l.bullets = fresh.clone(); l.covered = covered } }
+        }
+        .Ask { meeting } => {
+            let .Some(i) = s.index_of(meeting) else { return }
+            settle(mut s.meetings[i].chat, answer(t.engine, t.dir))
+            s.save(i)
+        }
+        .AskAll => settle(mut s.chat, answer(t.engine, t.dir))
+    }
+    std.sys.Fs.remove_tree(t.dir) ?? ()
+}
+
+@derive(std.Json) priv struct Ready { extension: bool = false, chrome: bool = false, cloud: bool = false, me: str = "" }
+
+@derive(std.Json) priv struct Probe { speech: bool = false, model: bool = false, context: u64 = 0 }
+
+/// Fills in the answer to the question that was waiting for one.
+priv fn settle(mut chat: Vec<Exchange>, reply: Result<str, str>) {
+    for x in mut chat {
+        if x.answer.len() > 0 { continue }
+        match reply {
+            .Ok(text) => x.answer = text.replace("**", "")
+            .Err(why) => { x.answer = why.clone(); x.failed = true }
+        }
+        return
+    }
+}
+
+pub fn parse_bullets(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("- ") || l.starts_with("* ") { out.push(l[2..l.len()].trim().replace("**", "")) }
+    }
+    out
+}
+
+fn State.take_notes(mut s: State, id: str, text: str, engine: Engine) needs { std.sys.Fs } {
+    let .Some(i) = s.index_of(id) else { return }
+    let notes = parse_notes(text)
+    if notes.summary.len() == 0 && notes.sections.len() == 0 {
+        s.problems.insert(id.clone(), "${engine.name()} answered, but not with notes. Try again.")
+        return
+    }
+    if !s.meetings[i].titled && notes.title.len() > 0 { s.meetings[i].title = notes.title.clone() }
+    s.meetings[i].notes = move notes
+    s.meetings[i].written_by = engine.name()
+    s.save(i)
+    s.refresh_search()
+}
+
+priv fn last_line(text: str) -> str {
+    let last = "Zoom did not answer."
+    for l in text.lines() { if l.trim().len() > 0 { last = l.trim() } }
+    last
+}
+
+// Zoom cloud recordings
+
+@derive(std.Json) priv struct ZoomRecording { id: str, topic: str, start: f64, ms: u64 }
+
+/// Fetches new cloud recordings now and then while Zoom is connected.
+fn State.sync_zoom(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    if !s.tools.cloud || s.settings.zoom_since.len() == 0 || s.is_running(.Sync) { return }
+    if s.synced > 0 && (s.clock - s.synced) / SECOND < 600 { return }
+    s.synced = s.clock
+    s.run(.Sync, std.text.join(s.settings.zoom_seen, "\n"), [s.tools.helper.clone(), "zoom-sync", "--since", s.settings.zoom_since.clone(), "--into", "${s.root}/zoom"])
+}
+
+/// Files what a sync brought back: names for meetings Minutes recorded, whole meetings for the rest.
+pub fn State.take_zoom(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let named: u64 = 0
+    let added: u64 = 0
+    for entry in std.sys.Fs.list("${s.root}/zoom") ?? [] {
+        let dir = "${s.root}/zoom/${entry.name}"
+        // Written last, so a folder without it is a download that was cut off.
+        let json = std.sys.Fs.read_text("$dir/recording.json") ?? ""
+        let r = std.json.decode<ZoomRecording>(json) catch { std.json.Bad { .. } => { std.sys.Fs.remove_tree(dir) ?? (); continue } }
+        let cues = parse_vtt(std.sys.Fs.read_text("$dir/transcript.vtt") ?? "")
+        let start = r.start.to_i64()
+        if !s.settings.zoom_seen.contains(r.id) && cues.len() > 0 {
+            if match_zoom(s.meetings, start, r.ms) is .Some(i) {
+                name_from_zoom(mut s.meetings[i], cues, start)
+                s.meetings[i].zoom_id = r.id.clone()
+                s.save(i)
+                named += 1
+            } else {
+                let m = meeting_from_zoom("$start", r.topic, start, r.ms, cues, s.tools.my_name)
+                m.zoom_id = r.id.clone()
+                m.template = s.settings.template.clone()
+                let id = m.id.clone()
+                let at: u64 = 0
+                while at < s.meetings.len() && s.meetings[at].started > start { at += 1 }
+                s.meetings.insert(at, move m) ?? ()
+                s.save(at)
+                std.sys.Fs.rename("$dir/audio.m4a", "${meeting_dir(s.root, id)}/audio.m4a") ?? ()
+                added += 1
+                if s.settings.chosen && s.engine_ready() { s.write_notes(id) }
+            }
+        }
+        if !s.settings.zoom_seen.contains(r.id) { s.settings.zoom_seen.push(r.id.clone()) }
+        std.sys.Fs.remove_tree(dir) ?? ()
+    }
+    if named + added == 0 { return }
+    s.save_settings()
+    s.refresh_search()
+    if s.selected.len() == 0 && s.screen is .Home { s.open(s.meetings[0].id.clone()) }
+    s.say(if added > 0 { "Added $added from Zoom" } else { "Speaker names added from Zoom" })
+}
+
+// Asking
+
+fn State.ask(mut s: State, question: str) needs { std.sys.Fs, std.sys.Process } {
+    let q = question.trim()
+    if q.len() == 0 { return }
+    if s.screen is .Ask {
+        if s.chat.len() > 0 && s.chat[s.chat.len() - 1].answer.len() == 0 { return }
+        let prompt = ask_all_prompt(s.sources(q), s.chat, q)
+        s.chat.push(Exchange { question: q })
+        s.ask_draft = ""
+        s.think(.AskAll, prompt)
+        return
+    }
+    let .Some(i) = s.index_of(s.selected) else { return }
+    let n = s.meetings[i].chat.len()
+    if n > 0 && s.meetings[i].chat[n - 1].answer.len() == 0 { return }
+    let m = s.meetings[i].clone()
+    let text = transcript_text(m, 0)
+    // Too long to read whole: the notes plus the start is the best short version.
+    if text.len() > s.capacity() { text = "${clip(notes_markdown(m, s.when(m)), s.capacity() / 2)}\n${clip(text, s.capacity() / 2)}" }
+    let prompt = ask_prompt(m, s.when(m), text, q)
+    s.meetings[i].chat.push(Exchange { question: q })
+    s.ask_draft = ""
+    s.think(.Ask { meeting: m.id.clone() }, prompt)
+}
+
+/// Notes and matching lines from the meetings most relevant to `question`, as much as fits.
+fn State.sources(s: State, question: str) -> str {
+    let hits = search(s.meetings, question, false)
+    let picks: Vec<u64> = [h.meeting for h in hits]
+    // A question like "what am I on the hook for?" matches nothing, so fall back to the newest meetings.
+    for i in 0..s.meetings.len() { if !picks.contains(i) { picks.push(i) } }
+    let budget = std.num.min(s.capacity(), 120_000)
+    let out = ""
+    for i in picks {
+        let m = s.meetings[i]
+        let entry = notes_markdown(m, s.when(m))
+        if !m.has_notes() { entry.push("\n${clip(transcript_text(m, 0), 4_000)}\n") }
+        for h in hits { if h.meeting == i && h.quote.len() > 0 { entry.push("\nSaid at ${clock(h.at ?? 0)}: ${h.quote}\n") } }
+        if out.len() + entry.len() > budget {
+            if out.len() == 0 { out = clip(entry, budget) }
+            break
+        }
+        out.push(entry)
+        out.push("\n\n")
+    }
+    out
+}
+
+fn State.refresh_search(mut s: State) { s.found = search(s.meetings, s.query, true) }
+
+fn State.go(mut s: State, screen: Screen) {
+    if screen is .Settings && !(s.screen is .Settings) { s.before = s.screen }
+    s.screen = screen
+}
+
+fn State.open(mut s: State, id: str) needs { std.sys.Fs } {
+    if s.selected != id { s.stop_player(); s.tab = .Notes }
+    s.selected = id.clone()
+    s.screen = .Meeting
+    s.picking_template = false
+    s.confirming_delete = false
+    s.renaming = false
+    s.ask_draft = ""
+}
+
+fn State.to_clipboard(mut s: State, text: str, what: str) needs { std.sys.Fs, std.sys.Process } {
+    s.run(.Quiet, text, ["/usr/bin/env", "LANG=en_US.UTF-8", "/usr/bin/pbcopy"])
+    s.say("$what copied")
+}
+
+/// `title` as a file name.
+priv fn file_name(title: str) -> str {
+    let clean = title.replace("/", "-").replace(":", "-").replace("\\", "-").trim()
+    if clean.len() == 0 || clean.starts_with(".") { "Meeting" } else { clip(clean, 80) }
+}
+
+// Every message
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    match move msg {
+        .Tick => s.tick(mut cmds)
+        .GoSettings(pane) => { s.pane = pane; s.go(.Settings); s.checked = 0 }
+        .LeaveSettings => s.go(match s.before {
+            .Live if s.live is .None => if s.selected.len() > 0 { .Meeting } else { .Home }
+            .Home if s.selected.len() > 0 => .Meeting
+            screen => screen
+        })
+        .Go(screen) => { s.go(screen); s.ask_draft = ""; s.picking_template = false; s.confirming_delete = false }
+        .Open(id) => s.open(id)
+        .OpenAt { id, at } => { s.open(id); s.tab = .Transcript; s.play(at) }
+        .Show(tab) => { s.tab = tab; s.picking_template = false; s.confirming_delete = false }
+        .Search(q) => { s.query = q; s.refresh_search() }
+
+        .Record => s.record(false)
+        .Pause => if s.live is .Some(l) { s.command(if l.phase is .Paused { "resume" } else { "pause" }) }
+        .Stop => s.stop()
+        .NoteDraft(text) => s.note_draft = text
+        .AddNote => {
+            let text = s.note_draft.trim()
+            if text.len() > 0 && s.live is .Some(_) {
+                s.edit_live { mut l => l.meeting.marks.push(Mark { at: l.meeting.duration, text: text.clone() }) }
+                s.save_live()
+                s.note_draft = ""
+            }
+        }
+        .Highlight => if s.live is .Some(_) {
+            // People reach for the button just after the moment, so point a little earlier.
+            s.edit_live { mut l => l.meeting.marks.push(Mark { at: if l.meeting.duration > 10_000 { l.meeting.duration - 10_000 } else { 0 } }) }
+            s.save_live()
+            s.say("Highlighted")
+        }
+
+        .StartRename => { s.renaming = true; cmds.focus(title_field()) }
+        .EndRename => s.renaming = false
+        .Rename(title) => {
+            if s.screen is .Live {
+                s.edit_live { mut l => l.meeting.title = title.clone(); l.meeting.titled = true }
+            } else if s.index_of(s.selected) is .Some(i) {
+                s.meetings[i].title = title
+                s.meetings[i].titled = true
+                s.save(i)
+            }
+        }
+        .NameThem(name) => if s.index_of(s.selected) is .Some(i) {
+            s.meetings[i].them = if name.trim().len() == 0 { "Them" } else { name }
+            s.save(i)
+        }
+        .NamePerson { i, text } => if s.index_of(s.selected) is .Some(m) && i < s.meetings[m].people.len() {
+            s.meetings[m].people[i] = text
+            s.save(m)
+        }
+        .LinkDraft(text) => s.link_draft = text
+        .Join => {
+            let .Some(link) = meeting_link(s.link_draft) else { return }
+            s.start_recording(false, link.0, link.1)
+            s.link_draft = ""
+        }
+        .GuestName(name) => { s.settings.guest_name = name; s.save_settings() }
+        .Allow(a) => {
+            s.allow(a)
+            if a is .Accessibility { s.edit_live { mut l => l.needs_access = false } }
+        }
+        .InstallExtension => s.run(.InstallExtension, "", [s.tools.helper.clone(), "install-extension"])
+        .ZoomAccount(t) => s.zoom_account = t.trim()
+        .ZoomClient(t) => s.zoom_client = t.trim()
+        .ZoomSecret(t) => s.zoom_secret = t.trim()
+        .ZoomConnect => {
+            s.zoom_problem = ""
+            s.run(.Connect, std.json.encode(ZoomLogin { account: s.zoom_account.clone(), client: s.zoom_client.clone(), secret: s.zoom_secret.clone() }), [s.tools.helper.clone(), "zoom-connect"])
+        }
+        .ZoomDisconnect => {
+            s.run(.Quiet, "", [s.tools.helper.clone(), "zoom-disconnect"])
+            s.tools.cloud = false
+            s.settings.zoom_since = ""
+            s.zoom_problem = ""
+            s.save_settings()
+        }
+        .ZoomSync => { s.synced = 0; s.sync_zoom() }
+        .PickTemplate => s.picking_template = !s.picking_template
+        .UseTemplate(id) => {
+            s.picking_template = false
+            if s.index_of(s.selected) is .Some(i) {
+                s.meetings[i].template = id.clone()
+                s.settings.template = id
+                s.save_settings()
+                s.save(i)
+                s.write_notes(s.selected.clone())
+            }
+        }
+        .WriteNotes => s.write_notes(s.selected.clone())
+        .Check(n) => if s.index_of(s.selected) is .Some(i) {
+            s.meetings[i].notes.actions[n].done = !s.meetings[i].notes.actions[n].done
+            s.save(i)
+        }
+
+        .AskDraft(text) => s.ask_draft = text
+        .Send => s.ask(s.ask_draft.clone())
+        .Suggest(q) => { if !(s.screen is .Ask) { s.tab = .Ask }; s.ask(q) }
+
+        .PlayPause => {
+            if s.player is .Some(p) && p.meeting == s.selected {
+                send_command("${p.dir}/control", if p.playing { "pause" } else { "resume" })
+                s.edit_player { mut p => p.playing = !p.playing }
+            } else {
+                s.play(0)
+            }
+        }
+        .Seek(at) => s.play(at)
+        .Rate => {
+            s.rate = match s.rate { 100 => 125, 125 => 150, 150 => 200, _ => 100 }
+            if s.player is .Some(p) { send_command("${p.dir}/control", "rate ${rate_text(s.rate)}") }
+        }
+
+        .CopyNotes => if s.index_of(s.selected) is .Some(i) { s.to_clipboard(notes_markdown(s.meetings[i], s.when(s.meetings[i])), "Notes") }
+        .CopyTranscript => if s.index_of(s.selected) is .Some(i) { s.to_clipboard(transcript_text(s.meetings[i], 0), "Transcript") }
+        .CopyText(text) => s.to_clipboard(text, "Answer")
+        .Export => if s.index_of(s.selected) is .Some(i) { s.export(i) }
+        .AskDelete => s.confirming_delete = true
+        .CancelDelete => s.confirming_delete = false
+        .Delete => s.delete()
+        .Clip(at) => if s.index_of(s.selected) is .Some(i) { s.clip(i, at) }
+        .Mark(at) => if s.index_of(s.selected) is .Some(i) {
+            s.meetings[i].marks.push(Mark { at })
+            s.meetings[i].marks.sort_by { (a: Mark, b: Mark) -> Ordering => a.at.cmp(b.at) }
+            s.save(i)
+        }
+        .Unmark(at) => if s.index_of(s.selected) is .Some(i) {
+            s.meetings[i].marks.retain { k => k.at != at || k.text.len() > 0 }
+            s.save(i)
+        }
+
+        .UseEngine(e) => { s.settings.engine = e; s.settings.chosen = true; s.save_settings() }
+        .ClaudeModel(m) => { s.settings.claude_model = m; s.save_settings() }
+        .LocalUrl(u) => { s.settings.local_url = u.trim(); s.save_settings() }
+        .LocalModel(m) => { s.settings.local_model = m.trim(); s.save_settings() }
+        .Vocabulary(v) => { s.settings.vocabulary = v; s.save_settings() }
+        .Language(l) => { s.settings.locale = l; s.save_settings() }
+        .ToggleLiveNotes => { s.settings.live_notes = !s.settings.live_notes; s.save_settings() }
+        .ToggleAutoRecord => { s.settings.auto_record = !s.settings.auto_record; s.save_settings() }
+        .TrackerName { i, text } => if i < s.settings.trackers.len() { s.settings.trackers[i].name = text; s.save_settings() }
+        .TrackerWords { i, text } => if i < s.settings.trackers.len() { s.settings.trackers[i].words = text; s.save_settings() }
+        .AddTracker => { s.settings.trackers.push(Tracker { name: "New topic", words: "" }); s.save_settings() }
+        .RemoveTracker(i) => { let _ = s.settings.trackers.remove(i) catch { NotFound {} => return }; s.save_settings() }
+
+        .Latest => { s.following = true; s.scroll = 0.0 }
+        .IgnoreCall => s.call_ignored = true
+        .Quit => {
+            if s.live is .Some(_) { s.quitting = true; s.stop() } else { s.stop_player(); cmds.quit() }
+        }
+    }
+}
+
+@derive(std.Json) priv struct ZoomLogin { account: str, client: str, secret: str }
+
+/// Where the title field sits in the view tree.
+pub fn title_field() -> ui.Id { main_area().child("meeting").child("head").child("title-row").child("title") }
+
+/// The live transcript, which follows the conversation.
+pub fn live_transcript() -> ui.Id { main_area().child("live").child("body").child("transcript") }
+
+fn main_area() -> ui.Id { ui.key("window").child("root").child("main") }
+
+/// Keeps the live transcript on the newest words. Scrolling up lets go, so nobody is yanked away while
+/// reading back; returning to the bottom takes hold again. Runs after every turn, once layout is known.
+pub fn State.follow(mut s: State, mut w: ui.Scene<Msg>) {
+    let id = live_transcript()
+    let .Some(range) = w.scroll_range_of(id) else { return }
+    let at = w.scroll_of(id)
+    if at < range.most - 24.0 && at < s.scroll - 2.0 { s.following = false } else if at >= range.most - 24.0 { s.following = true }
+    s.scroll = at
+    if s.following && at < range.most && w.eph.scroll_by(id, range.most - at, range.most, w.now_ns) {
+        s.scroll = range.most
+        w.invalidate()
+    }
+}
+
+fn State.tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    s.read_clock()
+    if s.toast.len() > 0 && s.clock > s.toast_until { s.toast = "" }
+
+    let over = false
+    if s.live.take() is .Some(l) {
+        let live = move l
+        over = live.listen(s.clock)
+        s.live = .Some(move live)
+    }
+    if over {
+        s.file_recording()
+        if s.quitting { cmds.quit(); return }
+    }
+    s.refresh_bullets()
+    s.watch_calls()
+    s.sync_zoom()
+    // Permissions are granted in another app, so keep looking while their status is on screen.
+    if s.screen is .Settings && s.pane is .Names | .Permissions && (s.clock - s.checked) / SECOND >= 2 {
+        s.checked = s.clock
+        s.check_access()
+        if s.pane is .Names && !s.tools.extension && !s.is_running(.Names) { s.run(.Names, "", [s.tools.helper.clone(), "names"]) }
+    }
+
+    let ended = false
+    if s.player.take() is .Some(p) {
+        let player = move p
+        for e in player.log.next() {
+            match e.t { "play" => { player.at = e.at; player.playing = e.on }, "end" => ended = true, _ => {} }
+        }
+        s.player = .Some(move player)
+    }
+    if ended { s.player = .None }
+
+    let i: u64 = 0
+    while i < s.tasks.len() {
+        let stuck = (s.clock - s.tasks[i].started) / SECOND > 900
+        if job_state(s.tasks[i].dir) is .Running && !stuck { i += 1; continue }
+        let t = s.tasks.remove(i) catch { NotFound {} => break }
+        s.finish(move t)
+    }
+}
+
+fn State.check_access(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    if !s.is_running(.Permissions) { s.run(.Permissions, "", [s.tools.helper.clone(), "permissions"]) }
+}
+
+/// Gets a permission the shortest way there is. macOS asks once; after that only System Settings can help.
+fn State.allow(mut s: State, a: Access) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    let grant = s.tools.access.of(a)
+    if grant is .Add && !(s.screen is .Settings && s.pane is .Permissions) {
+        // Adding an app takes a few steps, so show them first.
+        s.pane = .Permissions
+        s.go(.Settings)
+        s.checked = 0
+    } else if grant is .Denied | .Add {
+        s.run(.Quiet, "", ["/usr/bin/open", a.address()])
+    } else if a is .Notifications {
+        // Sending the first one is what makes macOS ask.
+        ui.desktop.notify(ui.desktop.Notification {
+            title: "Notifications are on", body: "Minutes will offer to record when a call starts.", identifier: .Some("ready")
+        }) catch { _ => s.say("Could not ask for notifications.") }
+    } else if !s.is_running(.Allow) {
+        s.run(.Allow, "", [s.tools.helper.clone(), "permissions", "--ask", a.word()])
+    }
+}
+
+/// Offers to record when a call starts, and wraps up when a call Minutes joined by itself ends.
+fn State.watch_calls(mut s: State) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    let changed: Option<str> = .None
+    if s.watch.take() is .Some(w) {
+        let log = move w
+        for e in log.next() { if e.t == "call" { changed = .Some(e.app.clone()) } }
+        s.watch = .Some(move log)
+    }
+    if move changed is .Some(app) && app != s.call {
+        s.call = app
+        s.call_ignored = s.live is .Some(_)
+        if s.call.len() > 0 && s.live is .None {
+            if s.settings.auto_record {
+                s.record(true)
+            } else {
+                ui.desktop.notify(ui.desktop.Notification {
+                    title: "On a call in ${s.call}?", body: "Click to record and take notes.", identifier: .Some("call")
+                }) ?? ()
+            }
+        } else if s.call.len() == 0 {
+            ui.desktop.dismiss_notification("call") ?? ()
+            if s.live is .Some(l) && l.from_call { s.stop() }
+        }
+    }
+    if (ui.desktop.poll_notification_click() ?? .None) is .Some(id) && id == "call" && s.live is .None { s.record(false) }
+}
+
+fn State.export(mut s: State, i: u64) needs { std.sys.Fs, ui.desktop.Host } {
+    let m = s.meetings[i].clone()
+    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        default_name: .Some("${file_name(m.title)}.md"), allowed_extensions: ["md"]
+    }) catch { _ => { s.say("Could not open the save window."); return } }
+    let .Some(path) = picked else { return }
+    let text = "${notes_markdown(m, s.when(m))}\n## Transcript\n\n${transcript_text(m, 0)}\n"
+    std.sys.write_text(path, text) catch { std.sys.IoError { .. } => { s.say("Could not save there."); return } }
+    s.say("Saved ${file_name(m.title)}.md")
+}
+
+/// Saves the half minute around a highlight as its own audio file.
+fn State.clip(mut s: State, i: u64, at: u64) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    let m = s.meetings[i].clone()
+    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        default_name: .Some("${file_name(m.title)} ${clock(at).replace(":", ".")}.m4a"), allowed_extensions: ["m4a"]
+    }) catch { _ => { s.say("Could not open the save window."); return } }
+    let .Some(path) = picked else { return }
+    let start = if at > 5_000 { at - 5_000 } else { 0 }
+    let end = std.num.min(start + 35_000, m.duration)
+    s.run(.Clip { path: path.clone() }, "", [s.tools.helper.clone(), "clip", "--file", "${meeting_dir(s.root, m.id)}/audio.m4a", "--from", "$start", "--to", "$end", "--out", path])
+}
+
+/// Moves the meeting to the Trash, where it can still be recovered.
+fn State.delete(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(i) = s.index_of(s.selected) else { return }
+    s.stop_player()
+    s.run(.Quiet, "", ["/usr/bin/trash", meeting_dir(s.root, s.selected)])
+    let _ = s.meetings.remove(i) catch { NotFound {} => return }
+    s.confirming_delete = false
+    s.refresh_search()
+    if s.meetings.len() == 0 { s.selected = ""; s.screen = .Home; return }
+    s.selected = s.meetings[if i < s.meetings.len() { i } else { i - 1 }].id.clone()
+    s.say("Moved to the Trash")
+}
+
+/// Runs background work to the end, for tools and tests that have no window loop.
+pub fn run_to_idle(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.desktop.Host } {
+    let cmds = ui.Cmds.new<Msg>()
+    while s.tasks.len() > 0 {
+        s.tick(mut cmds)
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}

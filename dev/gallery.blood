@@ -1,0 +1,100 @@
+/// Development tools. `minutes.gallery.main` draws one screen of the real app, for looking at offscreen:
+///
+///     MINUTES_HOME=/tmp/demo MINUTES_SHOW=insights ./gallery --headless-render out.png --frames 3
+///
+/// `minutes.gallery.notes` runs the notes pipeline with a real engine and prints the result.
+namespace minutes.gallery
+
+priv fn stage(mut s: minutes.State, show: str) {
+    match show {
+        "home" => { s.meetings = []; s.screen = .Home; s.settings.chosen = false }
+        "transcript" => s.tab = .Transcript
+        "insights" => s.tab = .Insights
+        "ask" => s.tab = .Ask
+        "ask-all" => s.screen = .Ask
+        "settings" => s.screen = .Settings
+        "guest" => { s.screen = .Guest; s.link_draft = "https://us02web.zoom.us/j/86912345678?pwd=abc" }
+        "settings-live" => { stage(mut s, "live"); s.screen = .Settings; s.pane = .Recording }
+        "settings-recording" => { s.screen = .Settings; s.pane = .Recording }
+        "settings-names" => { s.screen = .Settings; s.pane = .Names }
+        "settings-permissions" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Granted, accessibility: .Granted, notifications: .Granted } }
+        "settings-permissions-new" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Ask, accessibility: .Ask, notifications: .Ask } }
+        "settings-permissions-off" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Denied, accessibility: .Denied, notifications: .Ask } }
+        "settings-permissions-add" => { s.screen = .Settings; s.pane = .Permissions; s.tools.access = minutes.Grants { microphone: .Granted, audio: .Granted, accessibility: .Add, notifications: .Granted } }
+        "blocked" => s.tools.access = minutes.Grants { microphone: .Denied, audio: .Granted }
+        "settings-zoom" => { s.screen = .Settings; s.pane = .Zoom }
+        "settings-topics" => { s.screen = .Settings; s.pane = .Topics }
+        "joining" | "waiting" => {
+            let m = minutes.Meeting { id: "g", title: "Zoom call", started: s.now, app: "Zoom", attended: false }
+            s.live = .Some(minutes.Live { meeting: move m, phase: if show == "waiting" { .Waiting } else { .Joining }, log: minutes.Tail.new("/dev/null"), heard: s.clock })
+            s.screen = .Live
+        }
+        "search" => { s.query = "pricing"; s.found = minutes.search(s.meetings, s.query, true) }
+        "templates" => s.picking_template = true
+        "banner" => s.call = "Zoom"
+        "toast" => { s.toast = "Notes copied"; s.toast_until = std.u64.MAX }
+        "empty" => { s.meetings[0].written_by = "" }
+        "live" => {
+            let m = s.meetings[0].clone()
+            let cut: Vec<minutes.Line> = [l.clone() for l in m.lines if l.start < 48_000]
+            m.lines = move cut
+            m.title = "Zoom call"
+            m.duration = 49_300
+            m.marks = [minutes.Mark { at: 21_000 }, minutes.Mark { at: 41_000, text: "They'd pay up to $$40 a seat" }]
+            s.live = .Some(minutes.Live {
+                needs_access: m.people.len() == 0
+                meeting: move m, phase: .Recording, log: minutes.Tail.new("/dev/null"), heard: s.clock, level_me: 62, level_them: 8
+                hearing_me: "We were thinking twenty five"
+                bullets: ["Pilot: 42 active users last week, most daily", "Onboarding takes 20 minutes; 3 teams quit partway", "Security needs single sign-on before a wider rollout", "You: test build by Thursday"]
+            })
+            s.screen = .Live
+        }
+        "live-blocked" => {
+            stage(mut s, "live")
+            if s.live.take() is .Some(l) {
+                let live = move l
+                live.warning = "Minutes cannot hear you because the microphone is turned off for it."
+                live.blocked = true
+                s.live = .Some(move live)
+            }
+        }
+        _ => {}
+    }
+    if show.starts_with("dark") { s.dark = true }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Live } {
+        let s = minutes.boot(std.sys.Env.var("MINUTES_HELPER") ?? "minutes-helper")
+        minutes.run_to_idle(mut s)
+        s.dark = std.sys.Env.var("MINUTES_DARK") is .Some(_)
+        // Files whatever a Zoom sync left in the demo folder, as the app would.
+        s.settings.chosen = false
+        s.take_zoom()
+        s.settings.chosen = true
+        stage(mut s, std.sys.Env.var("MINUTES_SHOW") ?? "notes")
+        let w = std.num.parse_f64(std.sys.Env.var("MINUTES_WIDTH") ?? "1120") ?? 1120.0
+        ui.app.run("Minutes", w.to_f32(), (std.num.parse_f64(std.sys.Env.var("MINUTES_HEIGHT") ?? "740") ?? 740.0).to_f32(), move s,
+            { s, mut v => minutes.view.draw(s, mut v) },
+            { mut _s, move _msg, mut _cmds => {} }
+        )
+    }
+}
+
+pub fn notes() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, ui.desktop.Host } fails { std.sys.IoError } {
+    let s = minutes.boot(std.sys.Env.var("MINUTES_HELPER") ?? "minutes-helper")
+    minutes.run_to_idle(mut s)
+    s.settings.engine = match std.sys.Env.var("MINUTES_ENGINE") ?? "claude" { "chatgpt" => .ChatGpt, "apple" => .Apple, "local" => .Local, _ => .Claude }
+    s.settings.chosen = true
+    let id = s.selected.clone()
+    s.write_notes(id)
+    minutes.run_to_idle(mut s)
+    if std.sys.Env.var("MINUTES_ASK") is .Some(q) { s.ask(q); minutes.run_to_idle(mut s) }
+    minutes.save_settings(s.root, s.settings)?
+    let .Some(i) = s.index_of(id) else { return 1 }
+    if s.problems.get_view(id) is .Some(why) { std.sys.Stdio.eprintln(why); return 1 }
+    std.sys.Stdio.write_out(minutes.notes_markdown(s.meetings[i], "DATE"))?
+    for c in s.meetings[i].notes.chapters { std.sys.Stdio.write_out("chapter ${minutes.clock(c.at)} ${c.title}\n")? }
+    for x in s.meetings[i].chat { std.sys.Stdio.write_out("Q ${x.question}\nA ${x.answer}\n")? }
+    0
+}

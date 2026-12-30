@@ -1,0 +1,148 @@
+/// What Minutes knows about a meeting. Everything here is plain data saved as `meeting.json`.
+namespace minutes
+
+/// Which side of the call a line came from: the microphone, or everything the Mac played.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Who { Me, Them }
+
+/// One transcribed sentence. Times are milliseconds from the start of the recording.
+@derive(Eq, Show, std.Json)
+pub struct Line {
+    pub who: Who
+    pub start: u64
+    pub end: u64
+    pub text: str
+    /// The microphone picked up the other side through the speakers, so this repeats one of their lines.
+    pub echo: bool = false
+    /// Who on the other side said it, as a place in the meeting's `people`.
+    pub person: Option<u64> = .None
+}
+
+/// Something the user marked during or after the call: a highlight when `text` is empty, else a typed note.
+@derive(Eq, Show, std.Json)
+pub struct Mark { pub at: u64, pub text: str = "" }
+
+/// One bullet of the written notes, with the moment it refers to.
+@derive(Eq, Show, std.Json)
+pub struct Point { pub text: str, pub at: Option<u64> = .None }
+
+@derive(Eq, Show, std.Json)
+pub struct Section { pub title: str, pub points: Vec<Point> = [] }
+
+@derive(Eq, Show, std.Json)
+pub struct Action { pub owner: str, pub text: str, pub at: Option<u64> = .None, pub done: bool = false }
+
+@derive(Eq, Show, std.Json)
+pub struct Chapter { pub at: u64, pub title: str }
+
+/// The notes a model wrote.
+@derive(Eq, Show, std.Json)
+pub struct Notes {
+    pub title: str = ""
+    pub summary: str = ""
+    pub sections: Vec<Section> = []
+    pub actions: Vec<Action> = []
+    pub chapters: Vec<Chapter> = []
+}
+
+/// One question to the model about the meeting. `answer` is empty while it is thinking.
+@derive(Eq, Show, std.Json)
+pub struct Exchange { pub question: str, pub answer: str = "", pub failed: bool = false }
+
+@derive(Eq, Show, std.Json)
+pub struct Meeting {
+    pub id: str
+    pub title: str
+    /// Wall-clock start, in milliseconds since 1970.
+    pub started: i64
+    pub duration: u64 = 0
+    /// The app the call was in, such as `Zoom`; empty when unknown.
+    pub app: str = ""
+    /// What to call the other side when a line has no name of its own.
+    pub them: str = "Them"
+    /// Everyone else seen on the call.
+    pub people: Vec<str> = []
+    /// The user was there. False when a guest went in their place.
+    pub attended: bool = true
+    /// The Zoom cloud recording this came from or was matched with.
+    pub zoom_id: str = ""
+    pub template: str = "general"
+    pub lines: Vec<Line> = []
+    pub marks: Vec<Mark> = []
+    pub notes: Notes = Notes {}
+    /// Which engine wrote `notes`; empty until they exist.
+    pub written_by: str = ""
+    pub chat: Vec<Exchange> = []
+    /// The user renamed this meeting, so new notes keep the title.
+    pub titled: bool = false
+}
+
+pub fn Meeting.has_notes(m: Meeting) -> bool { m.written_by.len() > 0 }
+
+pub fn Meeting.speaker(m: Meeting, l: Line) -> str {
+    if l.who is .Me { return "You" }
+    if l.person is .Some(i) && i < m.people.len() { return m.people[i].clone() }
+    m.them.clone()
+}
+
+/// Whether two lines come from the same voice, as far as anyone can tell.
+pub fn same_speaker(a: Line, b: Line) -> bool { a.who == b.who && a.person == b.person }
+
+/// Whether there is anything worth writing notes about.
+pub fn Meeting.has_words(m: Meeting) -> bool {
+    for line in m.lines { if !line.echo { return true } }
+    false
+}
+
+/// A topic to watch for: a name and the words that count as mentioning it.
+@derive(Eq, Show, std.Json)
+pub struct Tracker { pub name: str, pub words: str }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Engine { Claude, ChatGpt, Apple, Local }
+
+pub const ENGINES: [Engine; 4] = [.Claude, .ChatGpt, .Apple, .Local]
+
+pub fn Engine.name(e: Engine) -> str {
+    match e {
+        .Claude => "Claude"
+        .ChatGpt => "ChatGPT"
+        .Apple => "Apple on-device"
+        .Local => "Local server"
+    }
+}
+
+pub fn Engine.is_private(e: Engine) -> bool { e is .Apple | .Local }
+
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    /// Nothing leaves the Mac until the user picks an engine that sends it.
+    pub engine: Engine = .Apple
+    pub chosen: bool = false
+    pub claude_model: str = "sonnet"
+    pub local_url: str = "http://localhost:11434/v1"
+    pub local_model: str = "llama3.1"
+    pub locale: str = "en-US"
+    /// Names and jargon the transcriber should expect, separated by commas.
+    pub vocabulary: str = ""
+    pub live_notes: bool = true
+    pub auto_record: bool = false
+    pub template: str = "general"
+    pub trackers: Vec<Tracker> = []
+    /// What a guest calls itself. It says what it is, so nobody is recorded unawares.
+    pub guest_name: str = "Notetaker (recording)"
+    /// The first day to fetch Zoom cloud recordings from; empty when Zoom is not connected.
+    pub zoom_since: str = ""
+    /// Recordings already fetched, so one the user deletes stays deleted.
+    pub zoom_seen: Vec<str> = []
+}
+
+pub fn Settings.fresh() -> Settings {
+    Settings {
+        trackers: [
+            Tracker { name: "Pricing", words: "price, pricing, cost, budget, discount, per seat" }
+            Tracker { name: "Next steps", words: "next step, follow up, send you, get back to you, schedule" }
+            Tracker { name: "Risks", words: "blocker, concern, worried, risk, delay, problem" }
+        ]
+    }
+}

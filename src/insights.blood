@@ -1,0 +1,86 @@
+/// Conversation measures in the spirit of a sales coach: who talked, how long, and how it flowed.
+namespace minutes
+
+@derive(Copy, Eq, Show)
+pub struct Insights {
+    /// Milliseconds each side spoke.
+    pub me: u64 = 0
+    pub them: u64 = 0
+    /// The user's longest uninterrupted stretch, and when it began.
+    pub monologue: u64 = 0
+    pub monologue_at: u64 = 0
+    /// Average pause before the user answers, in milliseconds.
+    pub patience: u64 = 0
+    pub questions: u64 = 0
+    /// Times the conversation changed hands.
+    pub turns: u64 = 0
+    /// The user's speaking pace, in words per minute.
+    pub pace: u64 = 0
+}
+
+/// A run of lines by one speaker with nobody else in between.
+priv const SAME_TURN_GAP: u64 = 8_000
+
+pub fn measure(lines: [Line]) -> Insights {
+    let r = Insights {}
+    let spoken: u64 = 0
+    let last: Option<(Who, u64)> = .None
+    let turn_start: u64 = 0
+    let waited: u64 = 0
+    let answers: u64 = 0
+    for line in lines {
+        if line.echo || line.end <= line.start { continue }
+        let took = line.end - line.start
+        let continues = if last is .Some(p) { p.0 == line.who && line.start < p.1 + SAME_TURN_GAP } else { false }
+        if last is .Some(p) && p.0 != line.who {
+            r.turns += 1
+            if line.who is .Me {
+                let pause = if line.start > p.1 { line.start - p.1 } else { 0 }
+                // A long silence is a lull in the meeting, not a slow answer.
+                if pause < SAME_TURN_GAP { waited += pause; answers += 1 }
+            }
+        }
+        if !continues { turn_start = line.start }
+        match line.who {
+            .Me => {
+                r.me += took
+                spoken += words(line.text).len()
+                if line.text.ends_with("?") { r.questions += 1 }
+                if line.end - turn_start > r.monologue {
+                    r.monologue = line.end - turn_start
+                    r.monologue_at = turn_start
+                }
+            }
+            .Them => r.them += took
+        }
+        last = .Some((line.who, line.end))
+    }
+    if answers > 0 { r.patience = waited / answers }
+    if r.me > 0 { r.pace = spoken * 60_000 / r.me }
+    r
+}
+
+/// Where a tracker's words came up.
+@derive(Eq, Show)
+pub struct Hits { pub name: str, pub at: Vec<u64> = [] }
+
+pub fn track(lines: [Line], trackers: [Tracker]) -> Vec<Hits> {
+    let spoken: Vec<Vec<str>> = []
+    for line in lines { spoken.push(if line.echo { [] } else { words(line.text) }) }
+    let out: Vec<Hits> = []
+    for t in trackers {
+        let phrases: Vec<Vec<str>> = []
+        for p in t.words.split(",") {
+            let w = words(p)
+            if w.len() > 0 { phrases.push(move w) }
+        }
+        let at: Vec<u64> = []
+        for i in 0..lines.len() {
+            for p in phrases {
+                if mentions(spoken[i], p) { at.push(lines[i].start); break }
+            }
+        }
+        out.push(Hits { name: t.name.clone(), at })
+    }
+    out
+}
