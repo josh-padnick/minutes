@@ -22,6 +22,7 @@ final class Guest: @unchecked Sendable {
 
     var report: PageReport { lock.withLock { latest } }
     var isOpen: Bool { process.isRunning }
+    var pid: pid_t { process.processIdentifier }
 
     func open(_ url: URL, name: String, script: URL) async throws {
         guard let chrome = Guest.chrome else { throw problem("Joining as a guest needs Google Chrome in your Applications folder.") }

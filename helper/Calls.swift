@@ -54,13 +54,11 @@ private let callApps: [(prefix: String, name: String)] = [
     ("com.apple.FaceTime", "FaceTime"),
 ]
 
-/// The meeting app using the microphone right now, if any. Reading this needs no permission.
-func activeCall() -> String? {
-    for process in objects(kAudioHardwarePropertyProcessObjectList) where flag(process, kAudioProcessPropertyIsRunningInput) {
-        let identifier = bundle(process)
-        if let app = callApps.first(where: { identifier.hasPrefix($0.prefix) }) { return app.name }
-    }
-    return nil
+func callApp(_ bundle: String) -> String? { callApps.first { bundle.hasPrefix($0.prefix) }?.name }
+
+/// The meeting apps using the microphone right now. Reading this needs no permission.
+func activeCalls() -> [String] {
+    objects(kAudioHardwarePropertyProcessObjectList).filter { flag($0, kAudioProcessPropertyIsRunningInput) }.compactMap { callApp(bundle($0)) }
 }
 
 func watchCalls(events: Events) -> Never {
@@ -69,7 +67,7 @@ func watchCalls(events: Events) -> Never {
     Lifetime.keep([whenParentExits { exit(0) }])
     events.send("call", ["app": ""])
     while true {
-        let app = activeCall()
+        let app = activeCalls().first
         // Two matching readings in a row, so a device switch does not look like hanging up.
         pending = app == pending.app ? (app, pending.count + 1) : (app, 1)
         if pending.count >= 2, app != last {

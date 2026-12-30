@@ -109,6 +109,11 @@ fn notes_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg
 fn recording_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
     group(mut v, "options", k) { mut v =>
         row(mut v, "auto", "Record calls automatically", "Starts and stops with Zoom, Meet, Teams, Slack and FaceTime calls. Make sure everyone knows they are being recorded.", k) { mut v => minutes.look.toggle(mut v, "s", "Record calls automatically", s.settings.auto_record, k, .ToggleAutoRecord) }
+        minutes.look.rule(mut v, "r0", k)
+        row(mut v, "video", "Record video", if s.settings.record_video && s.tools.access.screen is .Ask | .Denied { "Needs the Screen recording permission. Until then, only sound is kept." } else { "Keeps what the meeting window showed, up to 250 MB an hour. Nothing else on your screen is filmed." }, k) { mut v =>
+            if s.settings.record_video && s.tools.access.screen is .Ask | .Denied { minutes.look.button(mut v, "allow", "Allow", "", .Soft, k, .GoSettings(.Permissions)) }
+            v.row("s", ui.Box { w: .Hug, pad: ui.Insets { left: 10.0 } }) { mut v => minutes.look.toggle(mut v, "t", "Record video", s.settings.record_video, k, .ToggleVideo) }
+        }
         minutes.look.rule(mut v, "r1", k)
         row(mut v, "lang", "Spoken language", "A code such as en-US, es-ES or de-DE.", k) { mut v => minutes.look.field(mut v, "f", "en-US", s.settings.locale, k) { move t => .Language(move t) } }
         minutes.look.rule(mut v, "r2", k)
@@ -140,6 +145,8 @@ fn permissions_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minut
     }
     section(mut v, "extra-title", "Optional", k)
     group(mut v, "extra", k) { mut v =>
+        access_row(s, .Screen, "Screen recording", "Keeps a video of the meeting window.", "Switch on Minutes in the first list, Screen & System Audio Recording.", k, mut v)
+        minutes.look.rule(mut v, "r0", k)
         access_row(s, .Accessibility, "Accessibility", "Puts names on the people talking in the Zoom app.", if g.accessibility is .Add {
             "Puts names on the people talking in Zoom. Press + and pick Minutes under Recently Requested. Click Choose Apps, then choose only Zoom, set to At Any Time."
         } else { "Switch on Minutes in the Accessibility list. If it is already on, remove it with the minus button, then come back here." }, k, mut v)

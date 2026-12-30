@@ -14,14 +14,19 @@ final class Recorder: @unchecked Sendable {
     private var written: Int64 = 0
     private var origin = 0.0
     private var pausedAt: Double?
+    /// Where on the timeline the last pause was cut out.
+    private var resumedFrom = 0.0
     private var levelTick = 0
     private var levels: (Float, Float) = (0, 0)
     private var warnedSilence = false
     private var names = NameTracker()
     private var watchingNames: Task<Void, Never>?
     private var restoreZoom: () -> Void = {}
+    private let wantsVideo: Bool
+    private var video: Video?
 
-    init(dir: URL, events: Events) throws {
+    init(dir: URL, events: Events, video: Bool = false) throws {
+        wantsVideo = video
         self.dir = dir
         self.events = events
         let path = dir.appendingPathComponent("audio.pcm")
@@ -115,6 +120,10 @@ final class Recorder: @unchecked Sendable {
         // Permission prompts can take a while, so the clock starts once audio is flowing.
         queue.sync { origin = now() }
         events.send("state", ["state": "recording"])
+        if wantsVideo {
+            video = Video(dir: dir, events: events, guest: guest?.pid) { [self] seconds in queue.sync { position(of: seconds) } }
+            video?.start()
+        }
 
         let mixer = DispatchSource.makeTimerSource(queue: queue)
         mixer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(100))
@@ -155,6 +164,7 @@ final class Recorder: @unchecked Sendable {
                 }
                 case "resume": queue.async { [self] in
                     guard let since = pausedAt else { return }
+                    resumedFrom = since - origin
                     origin += now() - since
                     pausedAt = nil
                     events.send("state", ["state": "recording"])
@@ -197,6 +207,13 @@ final class Recorder: @unchecked Sendable {
             names.finish { events.send($0, $1) }
             if pausedAt == nil { advance(to: Int64((now() - origin) * sampleRate)) }
         }
+        video?.stop(at: Double(queue.sync { written }) / sampleRate)
+    }
+
+    /// Where a moment in host time falls in the audio, or nil while paused. What was seen during a pause and is
+    /// placed after it belongs where the recording goes on.
+    private func position(of seconds: Double) -> Double? {
+        seconds < pausedAt ?? .infinity ? max(seconds - origin, resumedFrom) : nil
     }
 
     private func advance(to end: Int64) {
@@ -273,6 +290,7 @@ final class Recorder: @unchecked Sendable {
         } catch {
             events.send("warn", ["code": "encode", "text": "Audio was kept uncompressed: \(error.localizedDescription)"])
         }
+        await video?.finish()
         events.send("end")
     }
 }

@@ -6,7 +6,7 @@ import UserNotifications
 /// What macOS lets Minutes do. macOS counts this helper as part of the app that started it, so these are the
 /// app's own permissions, read fresh each time.
 enum Permission: String, CaseIterable {
-    case microphone, audio, accessibility, notifications, calendar
+    case microphone, audio, accessibility, notifications, calendar, screen
 
     /// `ask` means macOS will show its question; after a `denied` only System Settings can change the answer.
     /// `add` means macOS never asks, and the user adds the app in System Settings.
@@ -34,6 +34,9 @@ enum Permission: String, CaseIterable {
             case .notDetermined: .ask
             default: .denied
             }
+        case .screen:
+            // The public check cannot tell "never asked" from "turned off".
+            if CGPreflightScreenCaptureAccess() { .granted } else { Privacy.state("kTCCServiceScreenCapture") == .denied ? .denied : .ask }
         case .notifications:
             // Without a bundle, as when run from the source folder, asking would crash.
             if Bundle.main.bundleIdentifier == nil { .unknown } else {
@@ -54,6 +57,7 @@ enum Permission: String, CaseIterable {
         case .accessibility:
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         case .calendar: _ = try? await EKEventStore().requestFullAccessToEvents()
+        case .screen: CGRequestScreenCaptureAccess()
         case .notifications: break
         }
     }

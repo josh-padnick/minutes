@@ -88,3 +88,53 @@ do { // Turns are reported in pieces, survive short gaps, and never include the 
     expectEqual(log, ["people Ana+Ben", "Ana 0-1200", "Ana 1200-1800", "Ben 2100-3000"])
 }
 print("helper: speaker name checks passed")
+
+// MARK: The window to film
+
+do { // Titles that show a call, and ones that may show anything else.
+    func shows(_ app: String, _ title: String) -> Bool { CallWindow(id: 1, app: app, title: title, size: .zero).showsCall }
+    for title in [
+        "Meet - abc-defg-hij", "Meet \u{2013} Weekly sync", "Meet - abc-defg-hij - Camera and microphone recording - Google Chrome",
+        "Work \u{2014} Meet - abc-defg-hij", "Google Meet - Meet - abc-defg-hij", "Zoom Meeting", "Zoom Webinar - Google Chrome",
+        "Weekly sync | Microsoft Teams", "(2) Weekly sync | Microsoft Teams - Google Chrome",
+    ] { expect(shows("Chrome", title), "\(title) shows a call") }
+    for title in [
+        "", "Inbox", "Google Meet", "Meet the team - Acme", "How to record a Zoom Meeting", "Chat | Ana Ruiz | Microsoft Teams",
+        "(2) Chat | Ana Ruiz | Microsoft Teams", "Calendar | Microsoft Teams", "Microsoft Teams", "Prices | Acme",
+    ] { expect(!shows("Chrome", title), "\(title) does not show a call") }
+    expect(shows("Zoom", "Zoom Meeting") && shows("Zoom", "Zoom Share Window"), "Zoom's call windows")
+    for title in ["", "Zoom", "Zoom Workplace", "Settings", "zoom share toolbar window", "zoom share statusbar window", "Select a window or an application that you want to share"] {
+        expect(!shows("Zoom", title), "\(title) is not Zoom's call window")
+    }
+    expect(shows("Slack", "Huddle: #general") && !shows("Slack", "general (Channel) - Acme - Slack"), "Slack shows calls in huddles")
+    expect(shows("FaceTime", "FaceTime") && shows(CallWindow.guest, "about:blank"), "these only show calls")
+}
+do { // Which window is filmed.
+    func window(_ id: CGWindowID, _ title: String, _ width: Double, _ height: Double, app: String = "Zoom", layer: Int = 0, onScreen: Bool = true) -> CallWindow {
+        CallWindow(id: id, app: app, title: title, size: CGSize(width: width, height: height), layer: layer, onScreen: onScreen)
+    }
+    func chosen(_ windows: [CallWindow], app: String = "Zoom", current: CGWindowID? = nil) -> CGWindowID? {
+        CallWindow.choose(windows, app: app, current: current)?.id
+    }
+    let home = window(1, "Zoom Workplace", 1_400, 900), call = window(2, "Zoom Meeting", 900, 600)
+    let share = window(3, "Zoom Share Window", 1_200, 800), away = window(2, "Zoom Meeting", 900, 600, onScreen: false)
+    expectEqual(chosen([home, call]), 2)
+    expectEqual(chosen([home, call, share], current: 2), 3)
+    expectEqual(chosen([home, call], current: 3), 2)
+    expectEqual(chosen([home]), nil)
+    expectEqual(chosen([]), nil)
+    // The call in another Space is still the call, but not one that was never on screen.
+    expectEqual(chosen([home, away], current: 2), 2)
+    expectEqual(chosen([home, away]), nil)
+    expectEqual(chosen([away, share], current: 2), 3)
+    // Neither floating panels, slivers, nor other apps.
+    expectEqual(chosen([window(4, "Zoom Meeting", 900, 600, layer: 3), window(5, "Zoom Meeting", 200, 120)]), nil)
+    expectEqual(chosen([window(6, "Zoom Meeting", 900, 600, app: "Chrome")]), nil)
+    // Two windows of one size do not take turns.
+    let twin = window(7, "Zoom Meeting", 900, 600)
+    expectEqual(chosen([call, twin], current: 2), 2)
+    expectEqual(chosen([call, twin], current: 7), 7)
+    // A browser in which the user went to another tab.
+    expectEqual(chosen([window(8, "Inbox", 1_400, 900, app: "Chrome")], app: "Chrome", current: 8), nil)
+}
+print("helper: call window checks passed")

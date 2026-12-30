@@ -136,6 +136,8 @@ pub struct Settings {
     pub vocabulary: str = ""
     pub live_notes: bool = true
     pub auto_record: bool = false
+    /// Keep a video of the meeting window beside the audio.
+    pub record_video: bool = true
     /// Meetings on the calendar the user chose to record, or not to, one by one.
     pub picks: Vec<Pick> = []
     /// Calendars to leave out, such as a family member's.

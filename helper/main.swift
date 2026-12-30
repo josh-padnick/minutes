@@ -40,7 +40,7 @@ do {
         let dir = URL(fileURLWithPath: options.require("dir"))
         let events = try Events(path: dir.appendingPathComponent("events.jsonl").path)
         do {
-            let recorder = try Recorder(dir: dir, events: events)
+            let recorder = try Recorder(dir: dir, events: events, video: options["video"] == "1")
             let vocabulary = (options["vocabulary"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             try await recorder.prepare(locale: options["locale"] ?? "en-US", vocabulary: vocabulary.filter { !$0.isEmpty })
             if options["me"] != nil || options["them"] != nil {
