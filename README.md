@@ -1,0 +1,97 @@
+# Minutes
+
+A Mac app that records your Zoom, Google Meet and other calls, transcribes them on your Mac, and writes the notes. No bot joins the call. Written in [Blood](https://blood-lang.org/), with a small Swift helper for the Apple services that only Swift can reach.
+
+## Run it
+
+You need macOS 26 or newer on Apple silicon, Xcode's command line tools, and Blood 0.0.26 in `~/.blood`.
+
+```sh
+scripts/build-app.sh            # builds build/Minutes.app
+scripts/build-app.sh --install  # and copies it to /Applications
+```
+
+The first recording makes macOS ask for the microphone (you) and system audio (everyone else). Allow both. Settings, under Permissions, shows what is allowed, asks for what is not, and opens the right page of System Settings when something was turned off. Run `scripts/make-cert.sh` once before building, and macOS will remember your answers between builds. The first time it signs, macOS asks for your password; choose Always Allow.
+
+## Who is talking
+
+Your microphone is always you. For everyone else, Minutes watches who the call shows as talking and puts that name on the words. Set these up once in Settings, under Speaker names:
+
+- **Zoom app:** allow Minutes under Accessibility. From macOS 27.3 that is called System & App Protection Override and macOS no longer asks: press +, pick Minutes under Recently Requested, click Choose Apps, and choose only Zoom. It reads names, mute state and the active speaker from Zoom's meeting window, never chat. Zoom must be in English. The window can be behind others but not minimized. If names are missing in Gallery view on a big call, switch to Speaker view.
+- **Google Meet, and Zoom in Chrome:** press Set up. Minutes shows you a folder and opens Chrome's extensions page; turn on Developer mode and drag the folder in. The extension can only talk to Minutes on this Mac.
+
+Wrong name? Fix it at the top of the transcript and it changes everywhere in that meeting's transcript.
+
+## Zoom cloud recordings
+
+For meetings you host on a paid Zoom plan, Zoom can do the recording and Minutes fetches the transcript with everyone's names. If Minutes recorded the same call, it takes just the names.
+
+1. In Zoom's web settings, turn on cloud recording and its audio transcript. Turn on automatic recording there too if you never want to press Record.
+2. At [marketplace.zoom.us](https://marketplace.zoom.us), choose Develop, then Build App, then Server-to-Server OAuth App.
+3. Under Scopes, add the ones for viewing a user's cloud recordings (they start with `cloud_recording:read`). Activate the app.
+4. Paste its Account ID, Client ID and Client Secret into Minutes, in Settings, under Zoom cloud. They are kept in your keychain.
+
+Minutes checks every ten minutes while it is open. Only recordings from the day you connect onward are fetched.
+
+## Sending a notetaker
+
+For a meeting you can't attend, press the button beside Record and paste the link. A separate Chrome window opens, signed in to nothing, with its microphone and camera blocked and its name filled in. You press Join; the host lets it in. Minutes then records what it hears and leaves when the meeting ends. It does not try to pass as a person or get past a check that asks for one, so some meetings will refuse it.
+
+## Who writes the notes
+
+Speech is always transcribed on this Mac by Apple's speech model, and audio never leaves it. You choose what reads the transcript:
+
+| Engine | What it uses | Transcript goes to |
+|---|---|---|
+| Claude | Your Claude subscription, through the `claude` command | Anthropic |
+| ChatGPT | Your ChatGPT subscription, through the `codex` command | OpenAI |
+| Apple on-device | The model built into macOS | Nowhere |
+| Local server | Ollama, LM Studio or anything with an OpenAI-style API | The address you enter |
+
+There are no API keys. Minutes removes `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` before it runs the first two, so they cannot bill per token by accident. Both run without tools.
+
+## What it does
+
+- Notices when Zoom, Meet, Teams, Slack or FaceTime starts using the microphone and offers to record, or records by itself if you turn that on
+- Live transcript, running notes, highlights and typed notes during the call
+- Afterwards: summary, action items, decisions, chapters, and seven layouts such as sales call and 1:1
+- Every point links to the moment it was said; playback at up to 2×; highlights save as audio clips
+- Insights: who talked, longest stretch, wait before replying, questions, pace, and where your topics came up
+- Ask one meeting or all of them; search everything said
+- Copy or save as Markdown
+
+Shortcuts: ⌘R record, ⇧⌘H highlight, ⌘K ask, ⌘1 to ⌘4 tabs, ⌘P play, ⌘, settings.
+
+## How it fits together
+
+```
+src/      the app, in Blood: state and behavior in app.blood, views in *view.blood
+helper/   Swift: capture, speech, on-device model, playback, speaker names, the guest, Zoom's API
+resources/extension/   the Chrome extension; the guest's window runs the same names.js
+dev/      tools that render screens and run the notes pipeline without a window
+```
+
+The app and helper talk through files in the meeting's folder. The helper appends what it hears to `events.jsonl` and raw audio to `audio.pcm`, so if either program dies mid-call, the next launch rebuilds the meeting. Everything is under `~/Library/Application Support/Minutes`.
+
+Without headphones the microphone also hears the other side. `src/echo.blood` drops those repeats by comparing what both channels said at the same time.
+
+## Check it
+
+```sh
+scripts/test.sh
+```
+
+To look at a screen without opening a window:
+
+```sh
+blood build minutes.gallery.main -o build/gallery
+MINUTES_HOME=/path/to/demo MINUTES_HELPER=build/minutes-helper MINUTES_SHOW=insights build/gallery --headless-render out.png --frames 4
+```
+
+## Limits
+
+- Speaker names depend on how Zoom and Meet draw their windows, so an update on their side can stop them. Recording and transcripts carry on without them.
+- Two people sharing one microphone or room get one name.
+- Audio only, no video.
+- System audio includes anything else your Mac plays during the call.
+- Blood is an early release with breaking changes, so `package.blood` pins the version.
