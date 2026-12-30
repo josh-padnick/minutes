@@ -284,3 +284,41 @@ test "the text cursor is as tall as the text, not the field" {
     assert cursors.len() == 1
     assert box.h == 34.0 && cursors[0].h == 18.0 && cursors[0].y == 8.0
 }
+
+test "dragging the edge under the video trades its height for the tracks, and is remembered" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.video = "/r/v.mp4"
+        s.enlarged = true
+        let w = ui.Scene.open<Msg>(2_048, 1320.0, 840.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let cmds = ui.Cmds.new<Msg>()
+        let player = main_area().child("meeting").child("body").child("player")
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        // Left alone, every track is inside the window.
+        let .Some(tracks) = w.rect_of(player.child("tracks").child("timeline")) else { assert false; return }
+        assert tracks.y + tracks.h <= 840.0
+        let .Some(before) = w.rect_of(player.child("video")) else { assert false; return }
+        let .Some(edge) = w.rect_of(video_edge()) else { assert false; return }
+
+        let (x, y) = (edge.x + edge.w / 2.0, edge.y + 8.0)
+        let sent: Vec<Msg> = []
+        for e in [ui.Input.Down { x, y }, ui.Input.Move { x, y: y - 60.0 }, ui.Input.Move { x, y: y - 150.0 }, ui.Input.Up { x, y: y - 150.0 }] {
+            w.input_with(mut sent, e, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+        }
+        for msg in move sent { update(mut s, msg, mut cmds) }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let .Some(after) = w.rect_of(player.child("video")) else { assert false; return }
+        assert (before.h - after.h - 150.0).abs() < 1.5
+        assert load_settings("/r").video_height_enlarged == after.h.to_u64() && load_settings("/r").video_height == 0
+
+        // It never swallows the timeline or vanishes, however far it is dragged.
+        update(mut s, .GrabVideo(after.h), mut cmds)
+        update(mut s, .SizeVideo(-5_000.0), mut cmds)
+        assert s.settings.video_height_enlarged == 120
+        update(mut s, .FitVideo, mut cmds)
+        assert load_settings("/r").video_height_enlarged == 0
+    }
+}

@@ -122,6 +122,9 @@ pub struct State {
     pub video: str = ""
     /// The video fills the screen beside the sidebar, over the notes.
     pub enlarged: bool = false
+    /// How tall the video was when the user took hold of its edge.
+    grabbed: f32 = 0.0
+    sizing: bool = false
     tasks: Vec<Task> = []
     relays: Vec<Relay> = []
     next_task: u64 = 0
@@ -236,6 +239,12 @@ pub enum Msg {
     /// Drops the playhead somewhere on the timeline.
     Drop(u64)
     Enlarge
+    /// Takes hold of the edge under the video, which is this tall now, drags it, and lets go.
+    GrabVideo(f32)
+    SizeVideo(f32)
+    KeepVideo
+    /// Back to the height that fits.
+    FitVideo
     Rate
     CopyNotes
     CopyTranscript
@@ -627,6 +636,11 @@ fn State.stop_player(mut s: State) needs { std.sys.Fs } {
     s.held = .None
     s.reading = true
 }
+
+/// The smallest a video can be dragged to and still be worth watching.
+pub const VIDEO_LEAST: f32 = 120.0
+
+fn State.size_video(mut s: State, high: u64) { if s.is_enlarged() { s.settings.video_height_enlarged = high } else { s.settings.video_height = high } }
 
 fn State.find_video(mut s: State) needs { std.sys.Fs } {
     let path = "${meeting_dir(s.root, s.selected)}/video.mp4"
@@ -1101,6 +1115,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
             s.held = .None
             if s.player is .Some(p) && p.meeting == s.selected { s.move_to(at) } else { s.play(at) }
         }
+        .GrabVideo(high) => { s.grabbed = high; s.sizing = true }
+        .SizeVideo(by) => s.size_video(std.num.max(s.grabbed + by, VIDEO_LEAST).round().to_u64())
+        .KeepVideo => { s.sizing = false; s.save_settings() }
+        .FitVideo => { s.size_video(0); s.save_settings() }
         .Enlarge => { s.enlarged = !s.enlarged; s.picking_template = false }
         .Rate => {
             s.rate = match s.rate { 100 => 125, 125 => 150, 150 => 200, _ => 100 }
@@ -1154,6 +1172,9 @@ pub fn title_field() -> ui.Id { main_area().child("meeting").child("head").child
 
 /// The live transcript, which follows the conversation.
 pub fn live_transcript() -> ui.Id { main_area().child("live").child("body").child("transcript") }
+
+/// The edge under the video, which drags.
+pub fn video_edge() -> ui.Id { main_area().child("meeting").child("body").child("player").child("edge") }
 
 /// The transcript of a finished meeting, which follows the playhead.
 pub fn transcript_lines() -> ui.Id { main_area().child("meeting").child("body").child("written").child("transcript").child("lines") }

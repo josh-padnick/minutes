@@ -141,6 +141,9 @@ pub struct Settings {
     pub updates_asked: i64 = 0
     /// Keep a video of the meeting window beside the audio.
     pub record_video: bool = true
+    /// How tall the user made the video, in points, beside the notes and enlarged. 0 fits it to the window.
+    pub video_height: u64 = 0
+    pub video_height_enlarged: u64 = 0
     /// Meetings on the calendar the user chose to record, or not to, one by one.
     pub picks: Vec<Pick> = []
     /// Calendars to leave out, such as a family member's.

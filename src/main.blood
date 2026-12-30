@@ -25,6 +25,9 @@ pub fn main() -> u8 {
             if move r.take_slot(slot) is .Some(w) {
                 let window = move w
                 if s.screen is .Live { s.follow(mut window.session.scene) }
+                // The cursor says the edge drags. Mid-drag the pointer runs ahead of it, so it keeps saying so.
+                let edge = window.session.scene.hovered() == video_edge() || window.session.scene.hovered() == video_edge().child("grip")
+                let _ = window.sh.set_cursor(if edge || s.sizing { .ResizeNS } else { .Default })
                 let moved = s.follow_playhead(mut window.session.scene)
                 if !s.show_video(window.session.scene.surface(VIDEO_SLOT)) { window.session.invalidate() }
                 settled = !window.session.has_work() && !moved

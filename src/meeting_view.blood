@@ -632,10 +632,8 @@ fn player(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mu
     let now = chapter_at(m, at)
     v.col("player", ui.Box { w: minutes.look.pt(w), h: .Fill, pad: ui.Insets { top: 16.0 } }) { mut v =>
         if s.video.len() > 0 {
-            // Short windows shrink the picture before they hide what is under it.
-            let room = std.num.max(v.height() - if s.is_enlarged() { 310.0 } else { 400.0 }, 180.0)
-            let high = std.num.min(width * 9.0 / 16.0, room).round()
-            v.row("video", ui.Box { justify: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+            let high = video_height(s, m, width, v.height())
+            v.row("video", ui.Box { justify: .Center }) { mut v =>
                 v.stack("frame", ui.Box { w: minutes.look.pt((high * 16.0 / 9.0).round()), h: minutes.look.pt(high) }) { mut v =>
                     // What shows until the first picture is ready.
                     v.rect("back", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) })
@@ -643,6 +641,7 @@ fn player(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mu
                     v.describe_label("Video of the meeting")
                 }
             }
+            video_edge(high, k, mut v)
         }
         controls(s, m, at, k, mut v)
         v.row("where", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: GUTTER, right: GUTTER, top: 12.0, bottom: 6.0 } }) { mut v =>
@@ -657,6 +656,32 @@ fn player(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mu
             timeline(m, at, width, k, mut v)
             if m.notes.chapters.len() > 0 { chapters(m, now, width, k, mut v) }
         }
+    }
+}
+
+/// Everything above and below the video that is always in sight, from the title down to the time.
+const AROUND: f32 = 194.0
+
+/// How tall the video is: what the user chose, or as large as leaves every speaker's track in sight.
+fn video_height(s: minutes.State, m: minutes.Meeting, width: f32, window: f32) -> f32 {
+    let widest = width * 9.0 / 16.0
+    let chosen = if s.is_enlarged() { s.settings.video_height_enlarged } else { s.settings.video_height }
+    if chosen > 0 {
+        // Some of the timeline stays, whatever happens to the window.
+        return std.num.clamp(chosen.to_f32(), minutes.VIDEO_LEAST, std.num.max(std.num.min(widest, window - AROUND - 60.0), minutes.VIDEO_LEAST)).round()
+    }
+    let tracks = SCRUBBER + TRACK * voices(m, minutes.measure(m.lines), minutes.look.Look.of(s.dark)).len().to_f32() + 16.0
+    std.num.max(std.num.min(widest, window - AROUND - tracks), 180.0).round()
+}
+
+/// Drag it to trade the height of the video for what is under it. A click fits the video again.
+fn video_edge(high: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.row("edge", ui.Box { h: minutes.look.pt(16.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_drag { ev => .Some(match ev.kind { .Start => .GrabVideo(high), .Move => .SizeVideo(ev.dy), .End | .Cancel => .KeepVideo }) }
+        v.on_click(.FitVideo)
+        v.describe_click_label("Fit the video. Drag to change its height")
+        let near = v.hover_within(v.scope_id())
+        v.rect("grip", ui.Box { w: minutes.look.pt(44.0), h: minutes.look.pt(4.0), style: v.style(ui.Style { radius: 2.0, bg: .Some(k.tint(k.ink, if near { 0.45 } else { 0.18 })) }) })
     }
 }
 
