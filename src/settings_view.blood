@@ -6,11 +6,11 @@ const MODELS: [str; 3] = ["haiku", "sonnet", "opus"]
 const MODEL_NAMES: [str; 3] = ["Haiku", "Sonnet", "Opus"]
 
 fn pane_name(p: minutes.Pane) -> str {
-    match p { .Notes => "Notes", .Recording => "Recording", .Permissions => "Permissions", .Names => "Speaker names", .Zoom => "Zoom cloud", .Topics => "Topics", .Updates => "Updates" }
+    match p { .Notes => "Notes", .Recording => "Recording", .Permissions => "Permissions", .Names => "Speaker names", .Dictionary => "Dictionary", .Zoom => "Zoom cloud", .Topics => "Topics", .Updates => "Updates" }
 }
 
 fn pane_symbol(p: minutes.Pane) -> str {
-    match p { .Notes => "pencil.line", .Recording => "waveform", .Permissions => "checkmark.shield", .Names => "person.2", .Zoom => "cloud", .Topics => "tag", .Updates => "arrow.triangle.2.circlepath" }
+    match p { .Notes => "pencil.line", .Recording => "waveform", .Permissions => "checkmark.shield", .Names => "person.2", .Dictionary => "character.book.closed", .Zoom => "cloud", .Topics => "tag", .Updates => "arrow.triangle.2.circlepath" }
 }
 
 fn settings_sidebar(s: minutes.State, base: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
@@ -72,6 +72,7 @@ fn settings(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>)
                 .Recording => recording_pane(s, k, mut v)
                 .Permissions => permissions_pane(s, k, mut v)
                 .Names => names_pane(s, k, mut v)
+                .Dictionary => dictionary_pane(s, k, mut v)
                 .Zoom => zoom_pane(s, k, mut v)
                 .Topics => topics_pane(s, k, mut v)
                 .Updates => updates_pane(s, k, mut v)
@@ -117,8 +118,6 @@ fn recording_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes
         }
         minutes.look.rule(mut v, "r1", k)
         row(mut v, "lang", "Spoken language", "A code such as en-US, es-ES or de-DE.", k) { mut v => minutes.look.field(mut v, "f", "en-US", s.settings.locale, k) { move t => .Language(move t) } }
-        minutes.look.rule(mut v, "r2", k)
-        row(mut v, "vocab", "Names and jargon", "Separate with commas. Helps get them spelled right.", k) { mut v => minutes.look.field(mut v, "f", "Priya, Kubernetes, ARR", s.settings.vocabulary, k) { move t => .Vocabulary(move t) } }
     }
 }
 
@@ -198,6 +197,17 @@ fn names_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg
             if s.tools.extension { ready(mut v, "Connected", k) } else { minutes.look.button(mut v, "install", "Set up", "", .Soft, k, .InstallExtension) }
         }
     }
+    section(mut v, "voice-title", "By voice", k)
+    minutes.look.write(mut v, "voice-about", "For in-person meetings, and calls where nobody's name can be read.", 13.0, ui.FACE_REGULAR, k.muted, 19.0)
+    group(mut v, "voice", k) { mut v =>
+        row(mut v, "tell", "Tell voices apart", "Listens after the meeting and labels each person, who you can then name. All on this Mac; it downloads a model the first time.", k) { mut v => minutes.look.toggle(mut v, "s", "Tell voices apart", s.settings.tell_voices, k, .ToggleTellVoices) }
+        minutes.look.rule(mut v, "r1", k)
+        row(mut v, "remember", "Remember voices", "Once you name someone, recognizes them next time. Their voice pattern stays on this Mac. In some places you need people's permission for this.", k) { mut v => minutes.look.toggle(mut v, "s", "Remember voices", s.settings.remember_voices, k, .ToggleRememberVoices) }
+        if s.remembered > 0 {
+            minutes.look.rule(mut v, "r2", k)
+            row(mut v, "forget", if s.remembered == 1 { "1 voice remembered" } else { "${s.remembered} voices remembered" }, "Names already in your transcripts stay.", k) { mut v => minutes.look.button(mut v, "b", "Forget all", "", .Danger, k, .ForgetVoices) }
+        }
+    }
 }
 
 fn ready(mut v: ui.View<minutes.Msg>, text: str, k: minutes.look.Look) {
@@ -230,6 +240,32 @@ fn zoom_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>
             }
         }
         if s.zoom_problem.len() > 0 { minutes.look.write(mut v, "zoom-problem", s.zoom_problem, 12.5, ui.FACE_MEDIUM, k.red, 18.0) }
+    }
+}
+
+fn dictionary_pane(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    minutes.look.write(mut v, "about", "Names, products and jargon that Minutes should spell your way. If one keeps coming out wrong, add what it comes out as, and Minutes puts it right.", 13.0, ui.FACE_REGULAR, k.muted, 19.0)
+    group(mut v, "options", k) { mut v =>
+        if s.settings.dictionary.len() > 0 {
+            v.row("names", ui.Box { gap: 8.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                v.row("w", ui.Box { w: minutes.look.pt(200.0), pad: ui.Insets { left: 2.0 } }) { mut v => minutes.look.write(mut v, "t", "Correct spelling", 12.0, ui.FACE_MEDIUM, k.muted) }
+                minutes.look.write(mut v, "h", "Misheard as (optional)", 12.0, ui.FACE_MEDIUM, k.muted)
+            }
+        }
+        for i in 0..s.settings.dictionary.len() {
+            let t = s.settings.dictionary[i]
+            v.row("t$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.row("w", ui.Box { w: minutes.look.pt(200.0) }) { mut v => minutes.look.field(mut v, "word", "Kubernetes", t.word, k) { move x => .TermWord { i, text: move x } } }
+                v.row("h", ui.Box { w: .Fill }) { mut v => minutes.look.field(mut v, "heard", if i == 0 { "cooper nettys, kuber netes" } else { "Separate with commas" }, t.heard, k) { move x => .TermHeard { i, text: move x } } }
+                minutes.look.icon_button(mut v, "x", if t.word.len() > 0 { "Remove ${t.word}" } else { "Remove" }, "xmark", k, .RemoveTerm(i))
+            }
+        }
+        v.row("add", ui.Box { w: .Hug }) { mut v => minutes.look.button(mut v, "b", "Add word", "plus", .Soft, k, .AddTerm) }
+    }
+    if s.settings.dictionary.len() > 0 && s.meetings.len() > 0 {
+        group(mut v, "past", k) { mut v =>
+            row(mut v, "fix", "Past meetings", "New recordings follow the dictionary by themselves. This puts the ones you already have right, transcripts and notes.", k) { mut v => minutes.look.button(mut v, "b", "Fix past meetings", "", .Soft, k, .CorrectAll) }
+        }
     }
 }
 

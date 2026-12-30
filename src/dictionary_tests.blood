@@ -1,0 +1,52 @@
+/// The dictionary: what gets put right, and what is left alone.
+namespace minutes
+
+priv fn tricky() -> Vec<Term> {
+    [Term { word: "Terragrunt", heard: "terra grunt, Tera Grant" }, Term { word: "Terragrunt Scale", heard: "terra grunt scale" }, Term { word: "OpenTofu", heard: "open tofu" }, Term { word: "kubectl", heard: "cube control" }]
+}
+
+test "misheard words are put right, whole words only" {
+    let t = tricky()
+    assert correct("We use Terra Grunt and tera grant.", t) == "We use Terragrunt and Terragrunt."
+    assert correct("terra grunt scale is new", t) == "Terragrunt Scale is new"
+    assert correct("Is opentofu's plan like terragrunt?", t) == "Is OpenTofu's plan like Terragrunt?"
+    assert correct("Run cube control, then Kubectl.", t) == "Run kubectl, then Kubectl."
+    assert correct("terra grunting and subterra grunt", t) == "terra grunting and subterra grunt"
+    assert correct("Café open tofu, naïve", t) == "Café OpenTofu, naïve"
+    assert correct("", t) == "" && correct("Same", []) == "Same"
+    // One fix does not feed another.
+    assert correct("a b", [Term { word: "b", heard: "a" }, Term { word: "c", heard: "b" }]) == "b c"
+}
+
+test "half-written entries do nothing" {
+    assert correct("one two", [Term { word: "", heard: "one" }, Term { word: "two", heard: " , " }]) == "one two"
+    assert vocabulary([Term { word: "" }, Term { word: " Ana, Ruiz " }, Term { word: "ARR" }]) == "Ana  Ruiz,ARR"
+    assert spelling([]) == "" && spelling([Term { word: "ARR" }]).contains("ARR.")
+}
+
+test "words are put right as they are heard, and in past meetings on request" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        std.sys.write_text("/events", "{\"t\":\"partial\",\"who\":\"them\",\"text\":\"open tofu\"}\n{\"t\":\"final\",\"who\":\"me\",\"a\":0,\"b\":900,\"text\":\"Try open tofu.\"}\n") ?? ()
+        let l = Live { meeting: Meeting { id: "x", title: "Call", started: 0 }, log: Tail.new("/events"), heard: 0 }
+        assert !l.listen(1, tricky())
+        assert l.meeting.lines[0].text == "Try OpenTofu." && l.hearing_them == "OpenTofu"
+
+        let m = Meeting { id: "m", title: "Old", started: 0, lines: [Line { who: .Me, start: 0, end: 1, text: "terra grunt" }], notes: Notes { summary: "About terra grunt." } }
+        let s = State { root: "/r", tools: Tools { helper: "/none" }, settings: Settings { dictionary: tricky() }, meetings: [move m, Meeting { id: "n", title: "Other", started: 0 }], selected: "m" }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .CorrectAll, mut cmds)
+        assert s.toast == "Fixed 1 meeting"
+        assert load_meetings("/r").0[0].lines[0].text == "Terragrunt" && s.meetings[0].notes.summary == "About Terragrunt."
+        update(mut s, .CorrectAll, mut cmds)
+        assert s.toast == "Everything is spelled right already"
+    }
+}
+
+test "the old list of names becomes the dictionary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r") ?? ()
+        std.sys.write_text("/r/settings.json", "{\"vocabulary\":\"Priya, Kubernetes,, ARR\"}") ?? ()
+        let s = load_settings("/r")
+        assert [t.word.clone() for t in s.dictionary] == ["Priya", "Kubernetes", "ARR"] && s.vocabulary == ""
+    }
+}

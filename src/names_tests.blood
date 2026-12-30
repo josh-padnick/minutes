@@ -93,10 +93,10 @@ test "names arrive while the call is still going, even after the words" {
         let log = "/events"
         std.sys.write_text(log, "{\"t\":\"state\",\"state\":\"recording\"}\n{\"t\":\"people\",\"names\":[\"Ana\",\"Ben\"]}\n{\"t\":\"final\",\"who\":\"them\",\"a\":0,\"b\":2000,\"text\":\"Hello\"}\n")?
         let l = Live { meeting: Meeting { id: "", title: "", started: 0 }, log: Tail.new(log), heard: 0 }
-        assert !l.listen(1)
+        assert !l.listen(1, [])
         assert l.phase is .Recording && l.meeting.speaker(l.meeting.lines[0]) == "Them"
         send_command(log, "{\"t\":\"talk\",\"name\":\"Ben\",\"a\":400,\"b\":2100}")
-        assert !l.listen(2)
+        assert !l.listen(2, [])
         assert l.meeting.speaker(l.meeting.lines[0]) == "Ben"
     }
 }
@@ -105,7 +105,7 @@ test "a guest can wait a long time to be let in" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/events", "{\"t\":\"state\",\"state\":\"waiting\"}\n")?
         let l = Live { meeting: Meeting { id: "", title: "", started: 0, attended: false }, log: Tail.new("/events"), heard: 0 }
-        assert !l.listen(0) && l.phase is .Waiting
-        assert !l.listen(3_600_000_000_000)
+        assert !l.listen(0, []) && l.phase is .Waiting
+        assert !l.listen(3_600_000_000_000, [])
     }
 }

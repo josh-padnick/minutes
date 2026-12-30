@@ -242,3 +242,23 @@ pub fn transcript_text(m: Meeting, from: u64) -> str {
     }
     out
 }
+
+/// One part of the notes as plain text, for pasting somewhere on its own.
+pub fn points_text(all: [Point]) -> str {
+    let out = ""
+    for p in all { out.push(if p.label.len() > 0 { "- ${p.label}: ${p.text}\n" } else { "- ${p.text}\n" }) }
+    out.trim()
+}
+
+pub fn actions_text(all: [Action]) -> str {
+    let out = ""
+    for a in all { out.push(if a.owner.len() > 0 { "- ${a.owner}: ${a.text}\n" } else { "- ${a.text}\n" }) }
+    out.trim()
+}
+
+/// The chapters as plain text, with when each began.
+pub fn outline_text(m: Meeting) -> str {
+    let out = ""
+    for c in m.notes.chapters { out.push("[${clock(c.at)}] ${c.title}\n${points_text(c.points)}\n\n") }
+    out.trim()
+}

@@ -25,10 +25,11 @@ pub fn main() -> u8 {
             if move r.take_slot(slot) is .Some(w) {
                 let window = move w
                 if s.screen is .Live { s.follow(mut window.session.scene) }
-                // The cursor says the edge drags. Mid-drag the pointer runs ahead of it, so it keeps saying so.
-                let edge = window.session.scene.hovered() == video_edge() || window.session.scene.hovered() == video_edge().child("grip")
-                let _ = window.sh.set_cursor(if edge || s.sizing { .ResizeNS } else { .Default })
+                let _ = window.sh.set_cursor(s.cursor(window.session.scene))
                 let moved = s.follow_playhead(mut window.session.scene)
+                let peeked = s.look_under_pointer(window.session.scene)
+                if peeked { window.session.invalidate() }
+                s.show_still(window.session.scene.surface(PEEK_SLOT))
                 if !s.show_video(window.session.scene.surface(VIDEO_SLOT)) { window.session.invalidate() }
                 settled = !window.session.has_work() && !moved
                 r.restore_slot(slot, move window)
@@ -38,6 +39,13 @@ pub fn main() -> u8 {
         }
         0
     }
+}
+
+/// Puts a still of the moment under the pointer in its place on the card above the timeline.
+fn State.show_still(s: State, place: Option<ui.engine.SurfacePlacement>) needs { Video } {
+    if place is .Some(p) && p.visible && s.video.len() > 0 && s.peek is .Some(at) {
+        Video.peek(std.bytes.of_str(s.video), at, p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.radii.tl)
+    } else { Video.unpeek() }
 }
 
 /// Keeps the video over its place in the frame on screen, showing what is being heard. Returns false when it cannot be

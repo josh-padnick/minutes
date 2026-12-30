@@ -1,0 +1,146 @@
+/// Telling people apart by voice, for recordings where nothing else says who was talking: calls without names, and
+/// meetings in a room. The helper listens and says which stretches share a voice; what that means is decided here.
+namespace minutes
+
+/// One voice the helper heard. `print` is its pattern, `known` the remembered voice it matches, if any.
+@derive(Eq, Show, std.Json)
+pub struct Voice { pub id: u64 = 0, pub ms: u64 = 0, pub print: Vec<f64> = [], pub known: str = "" }
+
+/// A stretch of the recording in voice `v`.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Stretch { pub a: u64 = 0, pub b: u64 = 0, pub v: u64 = 0 }
+
+/// What the helper heard. `me` is the user's own voice, when a call had it on a channel of its own.
+@derive(Eq, Show, std.Json)
+pub struct Heard { pub voices: Vec<Voice> = [], pub segments: Vec<Stretch> = [], pub me: Vec<f64> = [] }
+
+/// A voice kept with the name the user gave it. Only ever stored on this Mac, and only while that is switched on.
+@derive(Eq, Show, std.Json)
+pub struct Remembered { pub id: str, pub name: str, pub print: Vec<f64> }
+
+/// The user's own voice in `voices.json`.
+pub const ME: str = "me"
+
+/// Whether voices could say more about this meeting than is known: someone else spoke, and nobody has a name.
+pub fn Meeting.lacks_speakers(m: Meeting) -> bool {
+    if m.people.len() > 0 { return false }
+    for l in m.lines { if l.who is .Them && !l.echo { return true } }
+    false
+}
+
+/// The voice that covers most of a line.
+fn Heard.voice_of(h: Heard, l: Line) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for v in h.voices {
+        let total: u64 = 0
+        for s in h.segments {
+            if s.v != v.id || s.b <= l.start || s.a >= l.end { continue }
+            total += std.num.min(s.b, l.end) - std.num.max(s.a, l.start)
+        }
+        if total > most { most = total; best = .Some(v.id) }
+    }
+    best
+}
+
+/// Gives each line on the other side its speaker, and says whether that helped. People are numbered as they first
+/// speak, unless their voice is remembered. With one voice on a call there is nobody to tell apart, so it only gets a
+/// name when the calendar had a single guest.
+pub fn Meeting.tell_apart(mut m: Meeting, h: Heard, known: [Remembered]) -> bool {
+    let found: Vec<Option<u64>> = [if l.who is .Them && !l.echo { h.voice_of(l) } else { .None } for l in m.lines]
+    let order: Vec<u64> = []
+    for f in found { if f is .Some(v) && !order.contains(v) { order.push(v) } }
+    if order.len() == 0 { return false }
+    let people: Vec<str> = []
+    let ids: Vec<str> = []
+    // Where each voice went: a place in `people`, or none for the user.
+    let places: Vec<Option<u64>> = []
+    let mine = false
+    for v in order {
+        let match_id = ""
+        for x in h.voices { if x.id == v { match_id = x.known.clone() } }
+        if match_id == ME { places.push(.None); mine = true; continue }
+        let name = "Speaker ${people.len() + 1}"
+        for k in known { if k.id == match_id && k.name.trim().len() > 0 { name = k.name.clone() } }
+        places.push(.Some(people.len()))
+        people.push(name)
+        ids.push(if match_id.len() > 0 { match_id } else { "${m.id}/$v" })
+    }
+    if !m.in_person && people.len() == 1 && people[0] == "Speaker 1" {
+        if m.invited.len() != 1 { return false }
+        people[0] = m.invited[0].clone()
+    }
+    if people.len() == 0 && !mine { return false }
+    for i in 0..m.lines.len() {
+        let .Some(v) = found[i] else { continue }
+        for j in 0..order.len() {
+            if order[j] != v { continue }
+            if places[j] is .Some(p) { m.lines[i].person = .Some(p) } else { m.lines[i].who = .Me; m.lines[i].person = .None }
+        }
+    }
+    m.people = move people
+    m.voices = move ids
+    true
+}
+
+/// In a room everyone is on one microphone, so the user says which voice is theirs.
+pub fn Meeting.claim(mut m: Meeting, i: u64) {
+    if i >= m.people.len() { return }
+    for l in mut m.lines {
+        let .Some(p) = l.person else { continue }
+        if p == i { l.who = .Me; l.person = .None } else if p > i { l.person = .Some(p - 1) }
+    }
+    let _ = m.people.remove(i) catch { NotFound {} => return }
+    if i < m.voices.len() { let _ = m.voices.remove(i) catch { NotFound {} => return } }
+}
+
+/// One person can come out as two voices. Giving both the same name makes them one again. Returns whether any were.
+pub fn Meeting.merge_same_names(mut m: Meeting) -> bool {
+    let merged = false
+    let i: u64 = 1
+    while i < m.people.len() {
+        let twin: Option<u64> = .None
+        for j in 0..i { if m.people[i].trim().len() > 0 && std.text.lower(m.people[j].trim()) == std.text.lower(m.people[i].trim()) { twin = .Some(j); break } }
+        let .Some(j) = twin else { i += 1; continue }
+        for l in mut m.lines {
+            let .Some(p) = l.person else { continue }
+            if p == i { l.person = .Some(j) } else if p > i { l.person = .Some(p - 1) }
+        }
+        let _ = m.people.remove(i) catch { NotFound {} => return merged }
+        if i < m.voices.len() { let _ = m.voices.remove(i) catch { NotFound {} => return merged } }
+        merged = true
+    }
+    merged
+}
+
+/// The start of what person `i` says at most length, to hear who it is.
+pub fn Meeting.example_of(m: Meeting, i: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let longest: u64 = 0
+    for l in m.lines { if l.person == .Some(i) && l.end > l.start + longest { longest = l.end - l.start; best = .Some(l.start) } }
+    best
+}
+
+fn is_placeholder(name: str) -> bool { name.trim().len() == 0 || name.starts_with("Speaker ") }
+
+pub fn load_remembered(root: str) -> Vec<Remembered> needs { std.sys.Fs } {
+    std.json.decode<Vec<Remembered>>(std.sys.Fs.read_text("$root/voices.json") ?? "[]") ?? []
+}
+
+pub fn save_remembered(root: str, all: Vec<Remembered>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.write_atomic("$root/voices.json", std.json.encode(all))?
+}
+
+/// Puts a voice in the list under `name`, or takes it out when the name says nothing.
+pub fn remember(mut all: Vec<Remembered>, id: str, name: str, print: [f64]) {
+    for i in 0..all.len() {
+        if all[i].id != id { continue }
+        if id != ME && is_placeholder(name) { let _ = all.remove(i) catch { NotFound {} => return }; return }
+        all[i].name = name.trim()
+        if print.len() > 0 { all[i].print = [x for x in print] }
+        return
+    }
+    if print.len() == 0 || (id != ME && is_placeholder(name)) { return }
+    all.push(Remembered { id: id.clone(), name: name.trim(), print: [x for x in print] })
+}

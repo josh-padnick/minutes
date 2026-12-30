@@ -118,7 +118,9 @@ pub fn load_meetings(root: str) -> (Vec<Meeting>, Vec<str>) needs { std.sys.Fs }
 
 pub fn load_settings(root: str) -> Settings needs { std.sys.Fs } {
     let json = std.sys.Fs.read_text("$root/settings.json") catch { std.sys.IoError { .. } | std.Malformed { .. } => return Settings.fresh() }
-    std.json.decode<Settings>(json) ?? Settings.fresh()
+    let s = std.json.decode<Settings>(json) ?? Settings.fresh()
+    for w in std.mem.take(mut s.vocabulary).split(",") { if w.trim().len() > 0 { s.dictionary.push(Term { word: w.trim() }) } }
+    s
 }
 
 pub fn save_settings(root: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {

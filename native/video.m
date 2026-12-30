@@ -170,3 +170,98 @@ void minutes_video_hide(void) {
     video.hidden = YES;
     [video rest];
 }
+
+/// A still from the video, for looking around on the timeline.
+@interface MinutesStillView : NSView
+@end
+
+@implementation MinutesStillView {
+    NSString *_path;
+    AVAssetImageGenerator *_generator;
+    NSCache<NSNumber *, id> *_stills;
+    int64_t _wanted;
+    bool _busy;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = YES;
+    self.layer.contentsGravity = kCAGravityResizeAspect;
+    self.layer.backgroundColor = NSColor.blackColor.CGColor;
+    return self;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    (void)point;
+    return nil;
+}
+
+- (void)show:(NSString *)path second:(int64_t)second {
+    if (![path isEqualToString:_path]) {
+        _path = [path copy];
+        _generator = [AVAssetImageGenerator assetImageGeneratorWithAsset:[AVURLAsset assetWithURL:[NSURL fileURLWithPath:path]]];
+        _generator.maximumSize = CGSizeMake(320, 200);
+        // Near enough is much faster, and nobody can tell at this size.
+        _generator.requestedTimeToleranceBefore = _generator.requestedTimeToleranceAfter = CMTimeMake(2, 1);
+        _stills = [[NSCache alloc] init];
+        _stills.countLimit = 200;
+        self.layer.contents = nil;
+        _busy = false;
+        _wanted = -1;
+    }
+    if (second == _wanted) return;
+    _wanted = second;
+    [self fetch];
+}
+
+/// One at a time: whatever is wanted by the time it lands is fetched next.
+- (void)fetch {
+    int64_t second = _wanted;
+    id kept = [_stills objectForKey:@(second)];
+    if (kept) { [self put:kept]; return; }
+    if (_busy) return;
+    _busy = true;
+    AVAssetImageGenerator *generator = _generator;
+    [generator generateCGImageAsynchronouslyForTime:CMTimeMake(second, 1) completionHandler:^(CGImageRef image, CMTime actual, NSError *error) {
+        (void)actual; (void)error;
+        id still = image ? (id)CFBridgingRelease(CGImageRetain(image)) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generator != self->_generator) return;
+            self->_busy = false;
+            if (still) { [self->_stills setObject:still forKey:@(second)]; [self put:still]; }
+            if (self->_wanted != second) [self fetch];
+        });
+    }];
+}
+
+- (void)put:(id)still {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.contents = still;
+    [CATransaction commit];
+}
+
+@end
+
+static MinutesStillView *still;
+
+void minutes_video_peek(const uint8_t *path, size_t path_len, uint64_t at_ms, float x, float y, float w, float h, float radius) {
+    NSView *root = still.window ? still.superview : content_view();
+    NSString *file = [[NSString alloc] initWithBytes:path length:path_len encoding:NSUTF8StringEncoding];
+    if (!root || !file) return;
+    if (!still) still = [[MinutesStillView alloc] initWithFrame:NSZeroRect];
+    // Blood draws floating cards in a view of its own, above others, and this still lies on one.
+    if (root.subviews.lastObject != still) [root addSubview:still positioned:NSWindowAbove relativeTo:nil];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    still.frame = [root backingAlignedRect:NSMakeRect(x, root.isFlipped ? y : root.bounds.size.height - y - h, w, h) options:NSAlignAllEdgesNearest];
+    still.layer.cornerRadius = radius;
+    still.hidden = NO;
+    [CATransaction commit];
+    [still show:file second:(int64_t)(at_ms / 1000)];
+}
+
+void minutes_video_unpeek(void) {
+    if (still && !still.hidden) still.hidden = YES;
+}

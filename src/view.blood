@@ -32,7 +32,10 @@ pub fn draw(s: minutes.State, mut v: ui.View<minutes.Msg>) {
     v.key(ui.KeyIn.Char { ch: ',' }, cmd, .Go(.Settings))
     v.key(ui.KeyIn.Char { ch: 'k' }, cmd, .Go(.Ask))
     if s.live is .Some(_) { v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods { cmd: true, shift: true }, .Highlight) }
+    // Wherever the user has gone while it plays. A text field takes the space bar first.
+    if s.player is .Some(p) && p.meeting == s.selected { v.key(.Space, ui.Mods {}, .PlayPause) }
     if s.screen is .Settings { v.key(.Escape, ui.Mods {}, .LeaveSettings) }
+    if s.picking_calendars { v.key(.Escape, ui.Mods {}, .PickCalendars) }
     if s.screen is .Live && !s.following { v.key(.Down, cmd, .Latest) }
     if s.screen is .Meeting {
         v.key(ui.KeyIn.Char { ch: '1' }, cmd, .Show(.Notes))
@@ -47,6 +50,7 @@ pub fn draw(s: minutes.State, mut v: ui.View<minutes.Msg>) {
         if s.is_enlarged() { v.key(.Escape, ui.Mods {}, .Enlarge) }
         if s.confirming_delete { v.key(.Escape, ui.Mods {}, .CancelDelete) }
         if s.picking_template { v.key(.Escape, ui.Mods {}, .PickTemplate) }
+        if s.setting_volume { v.key(.Escape, ui.Mods {}, .SetVolume) }
     }
 }
 
@@ -131,16 +135,21 @@ fn record_button(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.
             minutes.look.icon(mut v, "icon", "record.circle", 14.0, ui.Color.from_rgb(0xffffff, 1.0), 1u8)
             minutes.look.write(mut v, "t", "Record", 13.5, ui.FACE_SEMIBOLD, ui.Color.from_rgb(0xffffff, 1.0))
         }
-        let on = s.screen is .Guest
-        let side = v.style(ui.Style {
-            radius: 9.0, squircle: true, bg: .Some(ui.Color.over_srgb(k.side, k.ink, if on { 0.12 } else { 0.06 }))
-            hover_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.16))
-        })
-        v.row("guest", ui.Box { w: minutes.look.pt(38.0), h: minutes.look.pt(38.0), align: .Center, justify: .Center, style: side }) { mut v =>
-            v.on_click(.Go(.Guest))
-            v.describe_click_label("Send a notetaker to a meeting")
-            minutes.look.icon(mut v, "icon", "person.badge.plus", 15.0, k.ink, 1u8)
-        }
+        side_button(mut v, "room", "Record an in-person meeting", "person.2.wave.2", false, k, .RecordRoom)
+        side_button(mut v, "guest", "Send a notetaker to a meeting", "person.badge.plus", s.screen is .Guest, k, .Go(.Guest))
+    }
+}
+
+/// A square button beside Record.
+fn side_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, on: bool, k: minutes.look.Look, move msg: minutes.Msg) {
+    let st = v.style(ui.Style {
+        radius: 9.0, squircle: true, bg: .Some(ui.Color.over_srgb(k.side, k.ink, if on { 0.12 } else { 0.06 }))
+        hover_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(k.side, k.ink, 0.16))
+    })
+    v.row(key, ui.Box { w: minutes.look.pt(38.0), h: minutes.look.pt(38.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        minutes.look.icon(mut v, "icon", symbol, 15.0, k.ink, 1u8)
     }
 }
 
@@ -327,8 +336,8 @@ fn live(s: minutes.State, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.M
                     minutes.look.write(mut v, "phase", phase_name(l.phase), 12.5, ui.FACE_MEDIUM, if on { k.red } else { k.muted })
                     if l.phase.is_live() { minutes.look.write(mut v, "time", minutes.clock(l.meeting.duration), 12.5, ui.FACE_TABULAR_MONO, k.muted) }
                     v.spacer("g", minutes.look.pt(6.0), minutes.look.pt(1.0))
-                    if l.meeting.attended { meter(mut v, "me", "You", l.level_me, k.me, k) }
-                    if l.phase.is_live() { meter(mut v, "them", if l.meeting.attended { "Them" } else { "Call" }, l.level_them, k.them, k) }
+                    if l.meeting.attended && !l.meeting.in_person { meter(mut v, "me", "You", l.level_me, k.me, k) }
+                    if l.phase.is_live() { meter(mut v, "them", if l.meeting.in_person { "Room" } else if l.meeting.attended { "Them" } else { "Call" }, l.level_them, k.them, k) }
                     if l.filming && l.phase is .Recording {
                         v.spacer("g2", minutes.look.pt(6.0), minutes.look.pt(1.0))
                         minutes.look.icon(mut v, "film", "video.fill", 11.0, k.muted)
@@ -366,7 +375,7 @@ fn live(s: minutes.State, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.M
                 let shown = lines(s, l.meeting, .None, k, mut v)
                 for side in [(minutes.Who.Me, l.hearing_me.clone()), (minutes.Who.Them, l.hearing_them.clone())] {
                     if side.1.len() == 0 { continue }
-                    v.row("hearing-${side.0}", ui.Box { pad: ui.Insets { left: 58.0, top: 4.0 } }) { mut v =>
+                    v.row("hearing-${side.0}", ui.Box { pad: ui.Insets { left: 27.0, top: 4.0 } }) { mut v =>
                         minutes.look.write(mut v, "t", side.1, 14.0, ui.FACE_REGULAR, k.faint, 21.0)
                     }
                 }

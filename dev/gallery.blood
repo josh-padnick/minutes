@@ -47,6 +47,8 @@ priv fn stage(mut s: minutes.State, show: str) {
         "video" => s.video = "video.mp4"
         "scrolled" => s.reading = false
         "enlarged" => s.enlarged = true
+        "peek" => { s.cue = 100_000; s.peek = .Some(420_000) }
+        "volume" => { s.setting_volume = true; s.settings.volume = 60; s.rate = 250; s.cue = 100_000 }
         "playing" => { s.cue = s.meetings[0].duration * 3 / 10; s.meetings[0].marks = [minutes.Mark { at: s.cue }] }
         "unwritten" => { s.meetings[0].written_by = ""; s.meetings[0].notes = minutes.Notes {} }
         "outline" => s.tab = .Outline
@@ -80,6 +82,7 @@ priv fn stage(mut s: minutes.State, show: str) {
             if show == "upcoming" { s.screen = .Upcoming }
         }
         "upcoming-ask" => { s.tools.access.calendar = .Ask; s.screen = .Upcoming }
+        "upcoming-calendars" => { stage(mut s, "upcoming-none"); s.picking_calendars = true }
         "upcoming-none" => {
             s.tools.access.calendar = .Granted
             s.calendar_read = true
@@ -97,6 +100,34 @@ priv fn stage(mut s: minutes.State, show: str) {
             s.screen = .Settings
             s.pane = .Updates
             s.update = minutes.Update { about: minutes.About { version: "0.1.0", commit: "1fa42371fa4237", source: "/src" }, state: if show == "updates" { .Behind } else { .Ready }, changes: ["Check for updates from the Minutes menu", "Play the video beside the notes, with speaker tracks, an outline and points that jump to their moment"] }
+        }
+        "room" | "room-named" => {
+            s.tab = .Transcript
+            s.meetings[0].title = "In-person meeting"
+            s.meetings[0].in_person = true
+            s.meetings[0].app = "In person"
+            for l in mut s.meetings[0].lines { if l.who is .Me { l.who = .Them; l.person = .Some(3) } }
+            s.meetings[0].people = ["Speaker 1", "Speaker 2", "Speaker 3", "Speaker 4"]
+            s.meetings[0].voices = ["a", "b", "c", "d"]
+            if show == "room-named" { s.meetings[0].claim(3); s.meetings[0].people[0] = "Orla" }
+        }
+        "room-live" => {
+            stage(mut s, "live")
+            if s.live.take() is .Some(l) {
+                let live = move l
+                live.meeting.in_person = true
+                live.meeting.title = "In-person meeting"
+                live.meeting.them = "Room"
+                live.filming = false
+                for x in mut live.meeting.lines { x.who = .Them; x.person = .None }
+                live.meeting.people = []
+                s.live = .Some(move live)
+            }
+        }
+        "settings-dictionary" => {
+            s.screen = .Settings
+            s.pane = .Dictionary
+            s.settings.dictionary = [minutes.Term { word: "Crateling", heard: "crate ling, great ling" }, minutes.Term { word: "Dunnamarsh", heard: "done a marsh" }, minutes.Term { word: "SSO" }]
         }
         "blocked" => s.tools.access = minutes.Grants { microphone: .Denied, audio: .Granted }
         "settings-zoom" => { s.screen = .Settings; s.pane = .Zoom }

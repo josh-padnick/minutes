@@ -1,0 +1,132 @@
+/// Voices: who gets which line, when a name may be used, and what is remembered.
+namespace minutes
+
+priv fn spoke(who: Who, start: u64, end: u64) -> Line { Line { who, start, end, text: "Words." } }
+
+priv fn chat_of(lines: Vec<Line>) -> Meeting { Meeting { id: "m", title: "Call", started: 0, duration: 60_000, lines: lines.clone() } }
+
+/// Voice 4 speaks for the first ten seconds and again at the end, voice 7 in between.
+priv fn two_voices() -> Heard {
+    Heard {
+        voices: [Voice { id: 4, ms: 20_000, print: [1.0, 0.0] }, Voice { id: 7, ms: 10_000, print: [0.0, 1.0] }]
+        segments: [Stretch { a: 0, b: 10_000, v: 4 }, Stretch { a: 10_000, b: 20_000, v: 7 }, Stretch { a: 20_000, b: 30_000, v: 4 }]
+    }
+}
+
+test "each line goes to the voice that covers most of it" {
+    let m = chat_of([spoke(.Them, 100, 4_000), spoke(.Me, 4_000, 5_000), spoke(.Them, 9_000, 14_000), spoke(.Them, 21_000, 25_000), spoke(.Them, 50_000, 51_000)])
+    assert m.lacks_speakers()
+    assert m.tell_apart(two_voices(), [])
+    assert m.people == ["Speaker 1", "Speaker 2"] && m.voices == ["m/4", "m/7"]
+    assert [l.person for l in m.lines] == [.Some(0), .None, .Some(1), .Some(0), .None]
+    // The user's own microphone is never up for discussion.
+    assert m.lines[1].who is .Me && !m.lacks_speakers()
+    assert m.example_of(1) == .Some(9_000)
+}
+
+test "a single voice on a call is named only when the calendar leaves no doubt" {
+    let one = Heard { voices: [Voice { id: 0, ms: 5_000 }], segments: [Stretch { a: 0, b: 9_000, v: 0 }] }
+    let m = chat_of([spoke(.Them, 0, 4_000)])
+    assert !m.tell_apart(one, []) && m.people.len() == 0
+    m.invited = ["Ana Ruiz", "Ben"]
+    assert !m.tell_apart(one, [])
+    m.invited = ["Ana Ruiz"]
+    assert m.tell_apart(one, []) && m.people == ["Ana Ruiz"] && m.lines[0].person == .Some(0)
+
+    let room = chat_of([spoke(.Them, 0, 4_000)])
+    room.in_person = true
+    assert room.tell_apart(one, []) && room.people == ["Speaker 1"]
+}
+
+test "remembered voices bring their names, and the user's becomes You" {
+    let h = two_voices()
+    h.voices[0].known = ME
+    h.voices[1].known = "old/2"
+    let m = chat_of([spoke(.Them, 0, 4_000), spoke(.Them, 11_000, 14_000)])
+    m.in_person = true
+    assert m.tell_apart(h, [Remembered { id: "old/2", name: "Ana", print: [] }, Remembered { id: ME, name: "You", print: [] }])
+    assert m.people == ["Ana"] && m.voices == ["old/2"]
+    assert m.lines[0].who is .Me && m.lines[0].person is .None && m.lines[1].person == .Some(0)
+}
+
+test "saying which voice is yours moves the others up" {
+    let m = chat_of([spoke(.Them, 0, 4_000), spoke(.Them, 11_000, 14_000)])
+    m.in_person = true
+    assert m.tell_apart(two_voices(), [])
+    m.claim(0)
+    assert m.people == ["Speaker 2"] && m.voices == ["m/7"]
+    assert m.lines[0].who is .Me && m.lines[1].person == .Some(0)
+    m.claim(5)
+    assert m.people.len() == 1
+}
+
+test "only a real name is remembered, and taking it away forgets" {
+    let all: Vec<Remembered> = []
+    remember(mut all, "m/1", "Speaker 2", [1.0])
+    remember(mut all, "m/1", "", [1.0])
+    remember(mut all, "m/1", "Ana", [])
+    assert all.len() == 0
+    remember(mut all, "m/1", "Ana", [1.0])
+    remember(mut all, "m/1", "Ana Ruiz", [])
+    assert all.len() == 1 && all[0].name == "Ana Ruiz" && all[0].print == [1.0]
+    remember(mut all, "m/1", " ", [])
+    assert all.len() == 0
+}
+
+test "naming a voice is remembered only while that is switched on" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let m = chat_of([spoke(.Them, 0, 4_000), spoke(.Them, 11_000, 14_000)])
+        let s = State { root: "/r", tools: Tools { helper: "/none" }, settings: Settings {}, meetings: [move m], selected: "m", screen: .Meeting }
+        let cmds = ui.Cmds.new<Msg>()
+        s.take_voices("m", std.json.encode(two_voices()))
+        update(mut s, .NamePerson { i: 0, text: "Ana" }, mut cmds)
+        assert s.meetings[0].people[0] == "Ana" && load_remembered("/r").len() == 0
+        assert !(std.sys.Fs.exists("/r/meetings/m/voices.json") ?? true)
+
+        s.settings.remember_voices = true
+        s.meetings[0].people = []
+        s.take_voices("m", std.json.encode(two_voices()))
+        update(mut s, .NamePerson { i: 1, text: "Ben" }, mut cmds)
+        let kept = load_remembered("/r")
+        assert kept.len() == 1 && kept[0].name == "Ben" && kept[0].print == [0.0, 1.0] && s.remembered == 1
+        update(mut s, .Claim(0), mut cmds)
+        assert load_remembered("/r").len() == 2 && s.meetings[0].people == ["Ben"]
+        update(mut s, .ForgetVoices, mut cmds)
+        assert load_remembered("/r").len() == 0 && !(std.sys.Fs.exists("/r/meetings/m/voices.json") ?? true)
+        assert s.meetings[0].people == ["Ben"]
+    }
+}
+
+test "a new recording is listened to before its notes are written" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = State { root: "/r", tools: Tools { helper: "/none", claude: true }, settings: Settings { engine: .Claude, chosen: true }, meetings: [chat_of([spoke(.Them, 0, 4_000)])], selected: "m" }
+        std.sys.Fs.make_dir_all("/r/meetings/m") ?? ()
+        std.sys.write_text("/r/meetings/m/audio.m4a", "x") ?? ()
+        s.fresh = ["m"]
+        s.write_up()
+        assert s.is_listening("m") && !s.is_writing("m")
+
+        // Named by Zoom already: nothing to find out.
+        s.tasks = []
+        s.meetings[0].people = ["Ana"]
+        s.fresh = ["m"]
+        s.write_up()
+        assert !s.is_listening("m") && s.is_writing("m")
+
+        update(mut s, .RecordRoom, mut ui.Cmds.new<Msg>())
+        let .Some(l) = s.live else { assert false; return }
+        assert l.meeting.in_person && l.meeting.title == "In-person meeting" && l.booking == ""
+    }
+}
+
+test "two voices given one name become one person" {
+    let m = chat_of([spoke(.Them, 0, 1), spoke(.Them, 2, 3), spoke(.Them, 4, 5), spoke(.Me, 6, 7)])
+    m.people = ["Ana", "Ben", " ana "]
+    m.voices = ["m/0", "m/1", "m/2"]
+    for i in 0..3u64 { m.lines[i].person = .Some(2 - i) }
+    assert m.merge_same_names() && !m.merge_same_names()
+    assert m.people == ["Ana", "Ben"] && m.voices == ["m/0", "m/1"]
+    assert [l.person for l in m.lines] == [.Some(0), .Some(1), .Some(0), .None]
+    m.people = ["", ""]
+    assert !m.merge_same_names()
+}

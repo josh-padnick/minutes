@@ -1,0 +1,90 @@
+/// Names and terms the user wants spelled their way. The transcriber is told to expect them, what it still gets wrong
+/// is put right as it arrives, and whoever writes the notes is told the spelling.
+namespace minutes
+
+/// A word and, separated by commas, what it gets misheard as.
+@derive(Eq, Show, std.Json)
+pub struct Term { pub word: str, pub heard: str = "" }
+
+/// Something to look for and what to put in its place.
+struct Fix { from: str, to: str }
+
+/// Longest first, so `terra grunt scale` is not taken for `terra grunt`.
+fn fixes(terms: [Term]) -> Vec<Fix> {
+    let out: Vec<Fix> = []
+    for t in terms {
+        let word = t.word.trim()
+        if word.len() == 0 { continue }
+        for h in t.heard.split(",") {
+            let from = std.text.lower(h.trim())
+            if from.len() > 0 { out.push(Fix { from, to: word.clone() }) }
+        }
+        // Written with capitals, it is meant to have them everywhere. All in lower case says nothing about that.
+        let low = std.text.lower(word)
+        if low != word { out.push(Fix { from: low, to: word }) }
+    }
+    out.sort_by { (a: Fix, b: Fix) -> Ordering => b.from.len().cmp(a.from.len()) }
+    out
+}
+
+fn is_word_byte(b: u8) -> bool { b >= 128u8 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// `text` with every whole word or phrase in `terms` put right. Goes over it once, so one fix never feeds another.
+pub fn correct(text: str, terms: [Term]) -> str { apply(text, fixes(terms)) }
+
+fn apply(text: str, all: [Fix]) -> str {
+    if all.len() == 0 { return text.clone() }
+    let low = std.text.lower(text)
+    // Lower case can change the length of a few letters, and then places no longer line up.
+    if low.len() != text.len() { return text.clone() }
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < text.len() {
+        if !is_word_byte(low.byte(i)) || (i > 0 && is_word_byte(low.byte(i - 1))) { i += 1; continue }
+        let hit: Option<u64> = .None
+        for j in 0..all.len() {
+            let n = all[j].from.len()
+            if i + n > low.len() || (i + n < low.len() && is_word_byte(low.byte(i + n))) { continue }
+            let same = true
+            for x in 0..n { if low.byte(i + x) != all[j].from.byte(x) { same = false; break } }
+            if same { hit = .Some(j); break }
+        }
+        let .Some(j) = hit else { i += 1; continue }
+        out.push(text[from..i])
+        out.push(all[j].to)
+        i += all[j].from.len()
+        from = i
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// The words alone, for the transcriber.
+pub fn vocabulary(terms: [Term]) -> str {
+    let out: Vec<str> = []
+    for t in terms { if t.word.trim().len() > 0 { out.push(t.word.replace(",", " ").trim()) } }
+    std.text.join(out, ",")
+}
+
+/// Tells whoever writes the notes how to spell the terms. Empty when there are none.
+pub fn spelling(terms: [Term]) -> str {
+    let out: Vec<str> = []
+    for t in terms { if t.word.trim().len() > 0 { out.push(t.word.trim()) } }
+    if out.len() == 0 { return "" }
+    "Spell these names and terms exactly like this wherever the transcript means them, even if it misheard them: ${std.text.join(out, ", ")}.\n\n"
+}
+
+/// Puts a meeting's words and notes right. Returns whether anything changed.
+pub fn Meeting.correct(mut m: Meeting, terms: [Term]) -> bool {
+    let all = fixes(terms)
+    if all.len() == 0 { return false }
+    let before = m.clone()
+    for l in mut m.lines { l.text = apply(l.text, all) }
+    m.notes.summary = apply(m.notes.summary, all)
+    if !m.titled { m.title = apply(m.title, all) }
+    for x in mut m.notes.sections { for p in mut x.points { p.text = apply(p.text, all); p.label = apply(p.label, all) } }
+    for a in mut m.notes.actions { a.text = apply(a.text, all) }
+    for c in mut m.notes.chapters { c.title = apply(c.title, all); for p in mut c.points { p.text = apply(p.text, all) } }
+    m != before
+}

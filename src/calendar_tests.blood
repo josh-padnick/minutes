@@ -46,11 +46,16 @@ test "switching a calendar off hides its calls at once and is remembered" {
         let w = ui.Scene.open<Msg>(1_024, 1120.0, 740.0)
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
-        let row = main_area().child("upcoming").child("page").child("account-G").child("c-G/Kid").child("s")
+        // The list stays out of the way until asked for.
+        click(mut w, mut sh, mut s, main_area().child("week").child("body").child("head").child("calendars"))
+        assert s.picking_calendars
+        let row = main_area().child("week").child("menu-place").child("menu").child("list").child("c-G/Kid")
         click(mut w, mut sh, mut s, row)
         assert s.bookings.len() == 0 && load_settings("/r").skipped_calendars == ["G/Kid"]
         click(mut w, mut sh, mut s, row)
         assert s.bookings.len() == 1 && load_settings("/r").skipped_calendars.len() == 0
+        click(mut w, mut sh, mut s, main_area().child("week").child("away"))
+        assert !s.picking_calendars
     }
 }
 
@@ -130,7 +135,7 @@ test "the switch beside an upcoming meeting changes only that meeting" {
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
         let day = s.day(s.bookings[0].start)
-        click(mut w, mut sh, mut s, main_area().child("upcoming").child("page").child("calls-$day").child("b-a").child("s"))
+        click(mut w, mut sh, mut s, main_area().child("week").child("body").child("upcoming").child("page").child("calls-$day").child("b-a").child("s"))
         assert !s.settings.will_record(s.bookings[0]) && s.settings.will_record(s.bookings[1])
     }
 }

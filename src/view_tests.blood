@@ -39,7 +39,7 @@ test "tabs, check boxes and settings respond to clicks and are saved" {
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
         let page = written().child("notes").child("page")
-        click(mut w, mut sh, mut s, page.child("todo").child("actions").child("a0").child("box"))
+        click(mut w, mut sh, mut s, page.child("brief").child("actions").child("a0").child("box"))
         assert s.meetings[0].notes.actions[0].done
         assert load_meetings("/r").0[0].notes.actions[0].done
 
@@ -82,12 +82,12 @@ test "a statement with a time plays from there, wherever its row is pressed" {
         let sh = ui.Window.headless(.Light)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
         let page = written().child("notes").child("page")
-        let row = page.child("keys").child("p0")
-        let action = page.child("todo").child("actions").child("a0")
-        for id in [row, row.child("text"), row.child("when"), action, action.child("text")] { assert press(mut w, mut sh, s, id) == [Msg.Seek(5_000)] }
-        assert press(mut w, mut sh, s, row.child("find")) == [Msg.OpenAt { id: "m1", at: 5_000 }]
+        let row = page.child("brief").child("keys").child("p0")
+        let action = page.child("brief").child("actions").child("a0")
+        for id in [row, row.child("text"), row.child("go").child("play"), action, action.child("text")] { assert press(mut w, mut sh, s, id) == [Msg.Seek(5_000)] }
+        assert press(mut w, mut sh, s, row.child("go").child("find")) == [Msg.OpenAt { id: "m1", at: 5_000 }]
         assert press(mut w, mut sh, s, action.child("box")) == [Msg.Check(0)]
-        assert press(mut w, mut sh, s, page.child("s1-points").child("p0")).len() == 0
+        assert press(mut w, mut sh, s, page.child("brief").child("s1").child("p0")).len() == 0
     }
 }
 
@@ -121,7 +121,7 @@ test "the transcript opens at the playhead and follows it until the user scrolls
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
         assert s.follow_playhead(mut w)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
-        let (.Some(box), .Some(line)) = (w.rect_of(id), w.rect_of(id.child("page").child("l40"))) else { assert false; return }
+        let (.Some(box), .Some(line)) = (w.rect_of(id), w.rect_of(turn_lines(id, turn_with(s.meetings[0], 40)).child("l40"))) else { assert false; return }
         assert (line.y - box.y - box.h / 3.0).abs() < 2.0
         assert !s.follow_playhead(mut w)
 
@@ -274,7 +274,7 @@ test "the text cursor is as tall as the text, not the field" {
     let w = ui.Scene.open<Msg>(512, 1320.0, 840.0)
     let sh = ui.Window.headless(.Light)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
-    let field = main_area().child("settings-Pane.Recording").child("page").child("options").child("vocab").child("control").child("f")
+    let field = main_area().child("settings-Pane.Recording").child("page").child("options").child("lang").child("control").child("f")
     let .Some(box) = w.rect_of(field) else { assert false; return }
     w.input_with(mut s, .Down { x: box.x + 20.0, y: box.y + 17.0 }, { s, mut v => minutes.view.draw(s, mut v) }, { mut _s, move _msg, move cmds => move cmds })
     w.input_with(mut s, .Up { x: box.x + 20.0, y: box.y + 17.0 }, { s, mut v => minutes.view.draw(s, mut v) }, { mut _s, move _msg, move cmds => move cmds })
@@ -320,5 +320,133 @@ test "dragging the edge under the video trades its height for the tracks, and is
         assert s.settings.video_height_enlarged == 120
         update(mut s, .FitVideo, mut cmds)
         assert load_settings("/r").video_height_enlarged == 0
+    }
+}
+
+test "speed, volume and the next speaker" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        let cmds = ui.Cmds.new<Msg>()
+        for _ in 0..9 { update(mut s, .Faster, mut cmds) }
+        assert s.rate == 250 && rate_text(s.rate) == "2.5"
+        for _ in 0..9 { update(mut s, .Slower, mut cmds) }
+        assert s.rate == 75 && rate_text(s.rate) == "0.75"
+
+        update(mut s, .Volume(5), mut cmds)
+        assert rate_text(s.settings.volume) == "0.05"
+        update(mut s, .Mute, mut cmds)
+        assert s.settings.volume == 0
+        update(mut s, .Mute, mut cmds)
+        assert s.settings.volume == 5 && load_settings("/r").volume == 5
+
+        // From the user to the other side, and nowhere after the last.
+        update(mut s, .NextSpeaker, mut cmds)
+        assert s.position("m1") == .Some(5_000)
+        update(mut s, .NextSpeaker, mut cmds)
+        assert s.position("m1") == .Some(5_000)
+    }
+}
+
+test "the line between notes and recording starts in the middle and can be dragged" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        let w = ui.Scene.open<Msg>(2_048, 1320.0, 840.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let cmds = ui.Cmds.new<Msg>()
+        let player = main_area().child("meeting").child("body").child("player")
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let .Some(before) = w.rect_of(player) else { assert false; return }
+        assert (before.w - (1320.0 - 265.0) / 2.0).abs() < 2.0
+        update(mut s, .GrabSplit { side: before.w, room: 1055.0 }, mut cmds)
+        assert s.cursor(w) == .ResizeEW
+        update(mut s, .SizeSplit(100.0), mut cmds)
+        update(mut s, .KeepVideo, mut cmds)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let .Some(after) = w.rect_of(player) else { assert false; return }
+        assert (before.w - after.w - 100.0).abs() < 2.0 && load_settings("/r").split == s.settings.split && s.settings.split > 0
+        update(mut s, .EvenSplit, mut cmds)
+        assert load_settings("/r").split == 0
+    }
+}
+
+priv fn turn_with(m: Meeting, line: u64) -> Turn {
+    for t in m.turns(true, "") { if t.lines.contains(line) { return t.clone() } }
+    Turn { lines: [0] }
+}
+
+test "the transcript goes turn by turn, and its times lead to their moment" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.meetings[0].lines.push(Line { who: .Them, start: 9_500, end: 12_000, text: "If finance agrees." })
+        s.meetings[0].lines.push(Line { who: .Me, start: 13_000, end: 14_000, text: "Good." })
+        assert [t.lines.len() for t in s.meetings[0].turns(true, "")] == [1, 2, 1]
+        assert [t.lines[0] for t in s.meetings[0].turns(true, " FINANCE ")] == [1]
+
+        s.tab = .Transcript
+        let w = ui.Scene.open<Msg>(2_048, 1320.0, 840.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let time = turn_lines(transcript_lines(), turn_with(s.meetings[0], 1)).child("head").child("at")
+        assert leads_to_moment(w, time) && !leads_to_moment(w, split_edge())
+        click(mut w, mut sh, mut s, time)
+        // Without a recording it says so, which shows that it tried to play.
+        assert s.toast.len() > 0
+    }
+}
+
+test "the pointer on the timeline shows what is there" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        let w = ui.Scene.open<Msg>(2_048, 1320.0, 840.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let .Some(r) = w.rect_of(timeline()) else { assert false; return }
+        w.input_with(mut s, .Move { x: r.x + r.w / 2.0, y: r.y + 10.0 }, { s, mut v => minutes.view.draw(s, mut v) }, { mut _s, move _msg, move cmds => move cmds })
+        assert s.look_under_pointer(w) && !s.look_under_pointer(w)
+        let .Some(ms) = s.peek else { assert false; return }
+        assert ms > 299_000 && ms < 301_000
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        assert w.rect_of(main_area().child("meeting").child("body").child("player").child("peek").child("card")) is .Some(_)
+        // Showing it moves nothing.
+        assert w.rect_of(timeline()) == .Some(r)
+        w.input_with(mut s, .Move { x: r.x + r.w / 2.0, y: r.y - 30.0 }, { s, mut v => minutes.view.draw(s, mut v) }, { mut _s, move _msg, move cmds => move cmds })
+        assert s.look_under_pointer(w) && s.peek is .None
+    }
+}
+
+test "the space bar pauses and resumes a recording, but types a space in a text field" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, ui.desktop.Host.Memory } {
+        let s = demo()
+        s.tab = .Transcript
+        let w = ui.Scene.open<Msg>(2_048, 1320.0, 840.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        let space = ui.Input.Key { key: .Space }
+        let none: Vec<Msg> = []
+        w.input_with(mut none, space, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+        assert none.len() == 0
+
+        s.player = .Some(Player { meeting: "m1", dir: "/r/jobs/1", log: Tail.new("/none"), at: 0 })
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => minutes.view.draw(s, mut v) })
+        // Also right after the play button was pressed, which must not press it a second time.
+        let play = main_area().child("meeting").child("body").child("player").child("controls").child("move").child("play")
+        assert press(mut w, mut sh, s, play) == [Msg.PlayPause]
+        for _ in 0..2 {
+            let sent: Vec<Msg> = []
+            w.input_with(mut sent, space, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+            assert sent == [Msg.PlayPause]
+        }
+
+        let _ = press(mut w, mut sh, s, written().child("tools").child("bar").child("find").child("f"))
+        let typed: Vec<Msg> = []
+        w.input_with(mut typed, space, { _sent, mut v => minutes.view.draw(s, mut v) }, { mut sent, move msg, move cmds => sent.push(move msg); move cmds })
+        assert typed == [Msg.LookFor(" ")]
     }
 }

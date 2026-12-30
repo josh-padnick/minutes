@@ -11,7 +11,7 @@ A Mac app that records your Zoom, Google Meet and other calls, transcribes them 
 You need macOS 26 or newer on Apple silicon, Xcode's command line tools, and Blood 0.0.26 in `~/.blood`.
 
 ```sh
-scripts/build-app.sh            # builds build/Minutes.app
+scripts/build-app.sh            # builds build/Minutes.app; the first time it gets FluidAudio from GitHub
 scripts/build-app.sh --install  # and copies it to /Applications
 ```
 
@@ -32,7 +32,13 @@ Wrong name? Fix it at the top of the transcript and it changes everywhere in tha
 
 Upcoming lists the calls on your calendar for the next seven days and shows which ones Minutes will record. Each has its own switch; without a choice of yours, a call follows **Record every call**. Recording starts when you join, as long as Minutes is open, and the recording takes the meeting's name.
 
-Minutes reads the calendars on this Mac through macOS, so there is no separate sign-in and nothing is sent anywhere. For Google Calendar, add your Google account in System Settings, under Internet Accounts, and turn on Calendars. Meetings count as calls when they have a Zoom, Google Meet or Teams link. All-day events and ones you declined are left out. Under Calendars, on the same screen, you can see every calendar Minutes looks at and switch off any that aren't yours, such as a family member's.
+Minutes reads the calendars on this Mac through macOS, so there is no separate sign-in and nothing is sent anywhere. For Google Calendar, add your Google account in System Settings, under Internet Accounts, and turn on Calendars. Meetings count as calls when they have a Zoom, Google Meet or Teams link. All-day events and ones you declined are left out. Press Calendars on the same screen to see every calendar Minutes looks at and switch off any that aren't yours, such as a family member's.
+
+When nothing says who is talking, Minutes goes by voice. After the meeting it listens on this Mac, labels each person Speaker 1, Speaker 2 and so on, and you name them at the top of the transcript; the button beside each plays them. Give two the same name if one person came out twice. It downloads a 22 MB model the first time. Quick overlapping replies are the hardest to place. If you turn on Remember voices in Settings, it recognizes people you named before; their voice patterns stay on this Mac.
+
+## In-person meetings
+
+Press the button with people on it, beside Record. Minutes records the room through this Mac's microphone and tells everyone apart by voice; press Me beside your own.
 
 ## Zoom cloud recordings
 
@@ -68,18 +74,20 @@ There are no API keys. Minutes removes `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` 
 - Video of the meeting window, played beside the notes in step with the sound. Only that window is filmed, and in a browser only while the call's tab is in front; turn it off in Settings, under Recording
 - Live transcript, running notes, highlights and typed notes during the call
 - Afterwards: summary, key points, action items, decisions, an outline by chapter, and seven layouts such as sales call and 1:1
+- A dictionary in Settings for names and jargon: the transcriber expects them, what it mishears is put right, and the notes use your spelling
 - Every point is a click away from the moment it was said, in the recording and the transcript; playback at up to 2×; highlights save as audio clips
 - Insights: who talked, longest stretch, wait before replying, questions, pace, and where your topics came up
 - Ask one meeting or all of them; search everything said
 - Copy or save as Markdown
 
-Shortcuts: ⌘R record, ⇧⌘H highlight, ⌘K ask, ⌘1 to ⌘5 tabs, ⌘P play, ← and → skip 15 seconds, ⌘, settings.
+Shortcuts: ⌘R record, ⇧⌘H highlight, ⌘K ask, ⌘1 to ⌘5 tabs, ⌘P play, space to pause and resume, ← and → skip 15 seconds, ⌘, settings.
 
 ## How it fits together
 
 ```
 src/      the app, in Blood: state and behavior in app.blood, views in *view.blood
 helper/   Swift: capture, video, speech, on-device model, playback, speaker names, the guest, Zoom's API
+helper/voices/   Swift: telling voices apart, a program of its own
 native/   Objective-C: the video player inside the window, which follows the sound, and the Minutes menu
 resources/extension/   the Chrome extension; the guest's window runs the same names.js
 dev/      tools that render screens and run the notes pipeline without a window
@@ -112,7 +120,11 @@ MINUTES_HOME=/path/to/demo MINUTES_HELPER=build/minutes-helper MINUTES_SHOW=insi
 ## Limits
 
 - Speaker names depend on how Zoom and Meet draw their windows, so an update on their side can stop them. Recording and transcripts carry on without them.
-- Two people sharing one microphone or room get one name.
+- On a call, two people sharing one microphone or room get one name, unless nobody has one and Minutes goes by voice.
 - Video starts once an app in the call has used your microphone, so a webinar you only listen to has none.
 - System audio includes anything else your Mac plays during the call.
 - Blood is an early release with breaking changes, so `package.blood` pins the version.
+
+## Credits
+
+Voices are told apart with [FluidAudio](https://github.com/FluidInference/FluidAudio) (Apache-2.0) and its [Core ML conversions](https://huggingface.co/FluidInference/speaker-diarization-coreml) of [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1), with the WeSpeaker embedding model and VBx clustering by BUT Speech@FIT. The models are modified from the originals by that conversion and are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). License texts are in the app, under Contents/Resources/Licenses.

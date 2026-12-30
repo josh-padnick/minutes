@@ -50,78 +50,128 @@ fn upcoming(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>)
         minutes.look.blank(mut v, "reading", "calendar", "Reading your calendar…", "", k) { mut _v => {} }
         return
     }
-    let recording: u64 = 0
-    for b in ahead { if s.settings.will_record(b) { recording += 1 } }
-    v.scroll("upcoming", ui.Box { h: .Fill, pad: ui.Insets { left: 34.0, right: 34.0, top: 24.0, bottom: 40.0 } }) { mut v =>
-        v.col("page", ui.Box { max_w: 680.0, gap: 10.0 }) { mut v =>
-            minutes.look.write(mut v, "title", "Upcoming", 20.0, ui.FACE_SEMIBOLD, k.ink)
-            v.describe_heading()
-            let count = if ahead.len() == 0 { "" } else if recording == 0 { "None of these will be recorded. " } else if recording == ahead.len() { "All of these will be recorded. " } else { "$recording of ${ahead.len()} will be recorded. " }
-            minutes.look.write(mut v, "about", "${count}Recording starts when you join the call, as long as Minutes is open. Let people know.", 13.5, ui.FACE_REGULAR, k.muted, 20.0)
-            v.spacer("g", .Fill, minutes.look.pt(2.0))
-            group(mut v, "all", k) { mut v =>
-                row(mut v, "auto", "Record every call", "Even ones not on your calendar. Your choices below win.", k) { mut v => minutes.look.toggle(mut v, "s", "Record every call", s.settings.auto_record, k, .ToggleAutoRecord) }
-            }
-            let at: u64 = 0
-            while at < ahead.len() {
-                let day = s.day(ahead[at].start)
-                let first = at
-                while at < ahead.len() && s.day(ahead[at].start) == day { at += 1 }
-                section(mut v, "day-$day", day, k)
-                group(mut v, "calls-$day", k) { mut v =>
-                    for i in first..at {
-                        if i > first { minutes.look.rule(mut v, "r$i", k) }
-                        booking_row(s, ahead[i], k, mut v)
-                    }
+    v.stack("week", ui.Box.fill()) { mut v =>
+        let wide = std.num.min(v.width() - SIDE - 1.0 - 68.0, WEEK)
+        v.col("body", ui.Box.fill()) { mut v =>
+            upcoming_head(s, k, mut v)
+            if ahead.len() == 0 { no_calls(s, k, mut v) } else {
+                v.scroll("upcoming", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 34.0, right: 34.0, top: 6.0, bottom: 40.0 } }) { mut v =>
+                    v.col("page", ui.Box { max_w: WEEK, gap: 10.0 }) { mut v => week(s, ahead, wide, k, mut v) }
                 }
             }
-            if ahead.len() == 0 { no_calls(s, k, mut v) }
-            calendars(s, k, mut v)
+        }
+        if s.picking_calendars {
+            // Anywhere else closes the list.
+            v.row("away", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()) }) }) { mut v => v.on_click(.PickCalendars); v.describe_click_label("Close the calendar list") }
+            calendar_menu(s, k, mut v)
+        }
+    }
+}
+
+/// How wide a line of calls gets before its ends are too far apart to read as one.
+const WEEK: f32 = 1_100.0
+
+/// The title, with the two things that decide what shows up below it kept small at the end.
+fn upcoming_head(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.row("head", ui.Box { h: minutes.look.pt(72.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 34.0, right: 24.0 } }) { mut v =>
+        minutes.look.write(mut v, "title", "Upcoming", 20.0, ui.FACE_SEMIBOLD, k.ink)
+        v.describe_heading()
+        v.space()
+        minutes.look.write(mut v, "auto-name", "Record every call", 13.0, ui.FACE_REGULAR, k.muted)
+        minutes.look.toggle(mut v, "auto", "Record every call", s.settings.auto_record, k, .ToggleAutoRecord)
+        v.spacer("g", minutes.look.pt(6.0), minutes.look.pt(1.0))
+        let off = s.settings.skipped_calendars.len()
+        minutes.look.button(mut v, "calendars", "Calendars", "calendar", if off > 0 || s.picking_calendars { .Soft } else { .Plain }, k, .PickCalendars)
+        v.describe_click_label("Choose calendars")
+    }
+}
+
+/// The calls ahead, by day.
+fn week(s: minutes.State, ahead: [minutes.Booking], wide: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let recording: u64 = 0
+    for b in ahead { if s.settings.will_record(b) { recording += 1 } }
+    let count = if recording == 0 { "None of these will be recorded." } else if recording == ahead.len() { "All of these will be recorded." } else { "$recording of ${ahead.len()} will be recorded." }
+    minutes.look.write(mut v, "about", "$count Recording starts when you join, as long as Minutes is open. Let people know.", 13.5, ui.FACE_REGULAR, k.muted, 20.0)
+    let at: u64 = 0
+    while at < ahead.len() {
+        let day = s.day(ahead[at].start)
+        let first = at
+        while at < ahead.len() && s.day(ahead[at].start) == day { at += 1 }
+        section(mut v, "day-$day", day, k)
+        group(mut v, "calls-$day", k) { mut v =>
+            for i in first..at {
+                if i > first { minutes.look.rule(mut v, "r$i", k) }
+                booking_row(s, ahead[i], wide, k, mut v)
+            }
         }
     }
 }
 
 /// Says what was looked at, so an empty week does not pass for a broken connection.
 fn no_calls(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
-    let seen: u64 = 0
-    for c in s.agenda.calendars { if !s.settings.skipped_calendars.contains(c.id) { seen += c.events } }
-    let why = if seen == 0 { "The calendars below have no events with a time." } else if seen == 1 { "The one event on your calendars has no Zoom, Google Meet or Teams link." } else { "None of the $seen events on your calendars has a Zoom, Google Meet or Teams link." }
-    section(mut v, "none-title", "Next 7 days", k)
-    group(mut v, "none", k) { mut v =>
-        v.col("text", ui.Box { gap: 2.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
-            minutes.look.write(mut v, "t", "No calls", 13.5, ui.FACE_MEDIUM, k.ink)
-            minutes.look.write(mut v, "why", why, 12.5, ui.FACE_REGULAR, k.muted, 17.0)
+    let (events, calendars): (u64, u64) = (0, 0)
+    for c in s.agenda.calendars { if !s.settings.skipped_calendars.contains(c.id) { events += c.events; calendars += 1 } }
+    let what = if s.agenda.calendars.len() == 0 {
+        "There are no calendars on this Mac yet. Add your Google account and turn on Calendars for it."
+    } else if calendars == 0 { "All your calendars are switched off." } else {
+        "Minutes looked at ${if events == 1 { "1 event" } else { "$events events" }} on ${if calendars == 1 { "1 calendar" } else { "$calendars calendars" }}. Meetings with a Zoom, Google Meet or Teams link show up here."
+    }
+    // The space above the title bar is part of the window, so the middle of the whole is a little higher.
+    v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets { left: 34.0, right: 34.0, bottom: 72.0 } }) { mut v =>
+        minutes.look.icon(mut v, "icon", "calendar.badge.checkmark", 30.0, k.faint)
+        minutes.look.write(mut v, "t", "No calls in the next 7 days", 17.0, ui.FACE_SEMIBOLD, k.ink)
+        v.col("why", ui.Box { w: .Hug, max_w: 400.0 }) { mut v =>
+            v.text("t", what, v.style(ui.Style { font: ui.Font { line_height: 20.0, ..ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center) }, color: .Some(k.muted) }))
         }
+        if s.agenda.calendars.len() == 0 { minutes.look.button(mut v, "add", "Add an account", "plus", .Soft, k, .AddAccount) }
     }
 }
 
-/// Every calendar Minutes looks at, by account, with a switch for each.
-fn calendars(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+/// Which calendars count, as a list that floats under its button.
+fn calendar_menu(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let wide: f32 = 300.0
+    let right = v.width() - SIDE - 1.0 - 24.0
     let all = s.agenda.calendars
-    section(mut v, "calendars", "Calendars", k)
-    if all.len() == 0 { minutes.look.write(mut v, "no-calendars", "There are no calendars on this Mac yet. Add your Google account and turn on Calendars for it.", 13.0, ui.FACE_REGULAR, k.muted, 19.0) }
-    let at: u64 = 0
-    while at < all.len() {
-        let account = all[at].account.clone()
-        let first = at
-        while at < all.len() && all[at].account == account { at += 1 }
-        group(mut v, "account-$account", k) { mut v =>
-            minutes.look.write(mut v, "name", account, 12.0, ui.FACE_MEDIUM, k.muted)
-            for i in first..at {
-                let c = all[i]
-                let on = !s.settings.skipped_calendars.contains(c.id)
-                v.row("c-${c.id}", ui.Box { gap: 14.0, align: .Center, h: minutes.look.pt(28.0) }) { mut v =>
-                    v.row("n", ui.Box { w: .Fill }) { mut v => minutes.look.one_line(mut v, "t", c.name, 13.5, ui.FACE_MEDIUM, if on { k.ink } else { k.muted }, 420.0) }
-                    minutes.look.write(mut v, "events", if c.events == 0 { "No events" } else if c.events == 1 { "1 event" } else { "${c.events} events" }, 12.5, ui.FACE_REGULAR, k.muted)
-                    minutes.look.toggle(mut v, "s", "Look at ${c.name}", on, k, .ToggleCalendar(c.id.clone()))
+    let accounts: u64 = 0
+    for i in 0..all.len() { if i == 0 || all[i].account != all[i - 1].account { accounts += 1 } }
+    let long = accounts.to_f32() * 27.0 + all.len().to_f32() * 30.0 + 4.0
+    v.row("menu-place", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max(right - wide, 8.0), top: 60.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, radius: 12.0, squircle: true, bg: .Some(if k.dark { k.card } else { k.bg }), border_w: 1.0, border: .Some(k.line), pad: ui.Insets.all(6.0), shadow_blur: 26.0, shadow_dy: 10.0, shadow_alpha: 0.2 })
+        v.col("menu", ui.Box { w: minutes.look.pt(wide), style: st }) { mut v =>
+            v.scroll("list", ui.Box { h: minutes.look.pt(std.num.min(long, std.num.max(v.height() - 180.0, 160.0))), style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                for i in 0..all.len() {
+                    let c = all[i]
+                    if i == 0 || c.account != all[i - 1].account {
+                        v.row("a$i", ui.Box { h: minutes.look.pt(27.0), align: .End, pad: ui.Insets { left: 9.0, bottom: 4.0 } }) { mut v =>
+                            v.text("t", c.account, v.style(ui.Style { overlay: true, ..minutes.look.type_style(11.5, ui.FACE_SEMIBOLD, k.muted) }))
+                        }
+                    }
+                    let on = !s.settings.skipped_calendars.contains(c.id)
+                    let item = v.style(ui.Style { overlay: true, radius: 7.0, pad: ui.Insets.xy(9.0, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.07)) })
+                    v.row("c-${c.id}", ui.Box { h: minutes.look.pt(30.0), gap: 9.0, align: .Center, style: item }) { mut v =>
+                        v.on_click(.ToggleCalendar(c.id.clone()))
+                        v.describe_switch(on)
+                        v.describe_click_label("${c.name}, ${c.account}")
+                        minutes.look.icon(mut v, "box", if on { "checkmark.square.fill" } else { "square" }, 14.0, if on { k.accent } else { k.faint })
+                        minutes.look.one_line(mut v, "t", c.name, 13.5, ui.FACE_REGULAR, if on { k.ink } else { k.muted }, 190.0)
+                        v.space()
+                        if c.events > 0 { minutes.look.write(mut v, "n", "${c.events}", 12.0, ui.FACE_TABULAR_MONO, k.faint) }
+                    }
                 }
+            }
+            v.row("edge", ui.Box { pad: ui.Insets.xy(9.0, 5.0) }) { mut v => v.rect("r", ui.Box { h: minutes.look.pt(1.0), style: v.style(ui.Style { overlay: true, bg: .Some(k.line) }) }) }
+            let add = v.style(ui.Style { overlay: true, radius: 7.0, pad: ui.Insets.xy(9.0, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.07)) })
+            v.row("add", ui.Box { h: minutes.look.pt(30.0), gap: 9.0, align: .Center, style: add }) { mut v =>
+                v.on_click(.AddAccount)
+                v.describe_click_label("Add another account")
+                minutes.look.icon(mut v, "i", "plus", 12.0, k.muted)
+                minutes.look.write(mut v, "t", "Add another account…", 13.5, ui.FACE_REGULAR, k.ink)
             }
         }
     }
-    v.row("add", ui.Box { w: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => minutes.look.button(mut v, "b", if all.len() == 0 { "Add an account" } else { "Add another account" }, "plus", .Soft, k, .AddAccount) }
 }
 
-fn booking_row(s: minutes.State, b: minutes.Booking, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+fn booking_row(s: minutes.State, b: minutes.Booking, wide: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
     let on = s.settings.will_record(b)
     let live = is_recording(s, b)
     v.row("b-${b.id}", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
@@ -130,8 +180,8 @@ fn booking_row(s: minutes.State, b: minutes.Booking, k: minutes.look.Look, mut v
             minutes.look.write(mut v, "long", minutes.span(std.num.max(b.end - b.start, 0).to_u64()), 12.0, ui.FACE_REGULAR, k.muted)
         }
         v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            minutes.look.one_line(mut v, "name", b.name(), 13.5, ui.FACE_MEDIUM, k.ink, 330.0)
-            minutes.look.one_line(mut v, "who", "${b.app}${guests(b)}", 12.0, ui.FACE_REGULAR, k.muted, 330.0)
+            minutes.look.one_line(mut v, "name", b.name(), 13.5, ui.FACE_MEDIUM, k.ink, wide - 330.0)
+            minutes.look.one_line(mut v, "who", "${b.app}${guests(b)}", 12.0, ui.FACE_REGULAR, k.muted, wide - 330.0)
         }
         v.row("state", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
             if on || live { record_dot(mut v, k) }

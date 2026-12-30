@@ -25,7 +25,15 @@ pub const SYSTEM: str = "You write meeting notes for a busy professional. Use on
 /// Times and names as every prompt needs them.
 priv fn context(m: Meeting, date: str) -> str {
     let out = if m.attended { "Meeting date: $date. \"You\" is the person these notes are for." } else { "Meeting date: $date. The person these notes are for was not on the call, so say what happened and what concerns them." }
-    if m.people.len() > 0 {
+    if m.in_person {
+        out.push(" Everyone was in one room.")
+        let mine = false
+        for l in m.lines { if l.who is .Me { mine = true } }
+        if !mine { out.push(" Nobody marked which voice is the user's, so do not guess who \"You\" is.") }
+        for p in m.people { if p.starts_with("Speaker ") { out.push(" People were told apart by voice; a numbered speaker is one person, so use their real name throughout when the conversation reveals it, and the number when it does not."); break } }
+    } else if m.people.len() > 0 && m.people[0].starts_with("Speaker ") {
+        out.push(" The others were told apart by voice; a numbered speaker is one person, so use their real name throughout when the conversation reveals it, and the number when it does not.")
+    } else if m.people.len() > 0 {
         out.push(" The others on the call: ${std.text.join(m.people, ", ")}. Spell their names this way.")
     } else if m.them != "Them" { out.push(" The other side is ${m.them}.") } else { out.push(" \"Them\" is everyone else on the call; use their real names where the conversation reveals them.") }
     out.push("\n")

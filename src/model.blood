@@ -73,6 +73,12 @@ pub struct Meeting {
     pub people: Vec<str> = []
     /// The user was there. False when a guest went in their place.
     pub attended: bool = true
+    /// Everyone was in one room, on one microphone.
+    pub in_person: bool = false
+    /// Who else the calendar said would come.
+    pub invited: Vec<str> = []
+    /// For people told apart by voice: which remembered or new voice each of `people` is.
+    pub voices: Vec<str> = []
     /// The Zoom cloud recording this came from or was matched with.
     pub zoom_id: str = ""
     pub template: str = "general"
@@ -132,8 +138,10 @@ pub struct Settings {
     pub local_url: str = "http://localhost:11434/v1"
     pub local_model: str = "llama3.1"
     pub locale: str = "en-US"
-    /// Names and jargon the transcriber should expect, separated by commas.
+    /// Names to expect, as versions before the dictionary kept them. Moved there when settings load.
     pub vocabulary: str = ""
+    /// Names and terms, and what they get misheard as.
+    pub dictionary: Vec<Term> = []
     pub live_notes: bool = true
     pub auto_record: bool = false
     /// Ask GitHub for a newer version once a day, and when that last happened, in milliseconds since 1970.
@@ -141,9 +149,17 @@ pub struct Settings {
     pub updates_asked: i64 = 0
     /// Keep a video of the meeting window beside the audio.
     pub record_video: bool = true
+    /// Tell people apart by voice when nothing else says who is talking.
+    pub tell_voices: bool = true
+    /// Keep the voices the user names, to name them by themselves next time. Off until asked for: a voice is personal.
+    pub remember_voices: bool = false
     /// How tall the user made the video, in points, beside the notes and enlarged. 0 fits it to the window.
     pub video_height: u64 = 0
     pub video_height_enlarged: u64 = 0
+    /// The recording's share of the width beside the notes, in thousandths. 0 is half.
+    pub split: u64 = 0
+    /// How loud recordings play, in hundredths.
+    pub volume: u64 = 100
     /// Meetings on the calendar the user chose to record, or not to, one by one.
     pub picks: Vec<Pick> = []
     /// Calendars to leave out, such as a family member's.

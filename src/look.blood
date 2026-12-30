@@ -111,7 +111,7 @@ pub fn button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, ki
 
 /// A square button that is only a symbol; `label` is its spoken name. A `hidden` one takes up its room, unseen until
 /// the keyboard gets to it.
-pub fn icon_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg, color: Option<ui.Color> = .None, size: f32 = 32.0, hidden: bool = false) {
+pub fn icon_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, k: Look, move msg: minutes.Msg, color: Option<ui.Color> = .None, size: f32 = 32.0, hidden: bool = false, symbol_size: f32 = 0.0) {
     let st = v.style(ui.Style {
         radius: std.num.min(size / 4.0, 8.0), squircle: true, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.07)), pressed_bg: .Some(k.ink.with_alpha(0.14))
         opacity: if hidden { 0.0 } else { 1.0 }, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0)
@@ -119,7 +119,7 @@ pub fn icon_button(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: st
     v.row(key, ui.Box { w: pt(size), h: pt(size), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_click_label(label)
-        icon(mut v, "icon", symbol, std.num.max(size * 0.44, 11.0), color ?? k.muted, 1u8)
+        icon(mut v, "icon", symbol, if symbol_size > 0.0 { symbol_size } else { std.num.max(size * 0.44, 11.0) }, color ?? k.muted, 1u8)
     }
 }
 

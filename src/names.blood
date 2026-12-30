@@ -259,3 +259,35 @@ priv fn is_token(s: str) -> bool {
     }
     true
 }
+
+// Turns
+
+/// Lines one person says in a row, as places in `lines`. `chapter` is the chapter that opens with it.
+@derive(Eq, Show)
+pub struct Turn { pub lines: Vec<u64>, pub chapter: Option<u64> = .None }
+
+/// The transcript as people take turns, leaving out echoes. Chapters start a new turn, and `query` keeps only the turns
+/// that contain it.
+pub fn Meeting.turns(m: Meeting, chapters: bool, query: str) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    let next: u64 = 0
+    let all = m.notes.chapters
+    for i in 0..m.lines.len() {
+        let l = m.lines[i]
+        if l.echo { continue }
+        let opens: Option<u64> = .None
+        while chapters && next < all.len() && all[next].at <= l.start + 1_500 { opens = .Some(next); next += 1 }
+        let n = out.len()
+        let joins = if n > 0 && opens is .None { same_speaker(m.lines[out[n - 1].lines[0]], l) } else { false }
+        if joins { out[n - 1].lines.push(i) } else { out.push(Turn { lines: [i], chapter: opens }) }
+    }
+    let q = std.text.lower(query.trim())
+    if q.len() > 0 {
+        out.retain { t =>
+            let hit = false
+            for i in t.lines { if std.text.lower(m.lines[i].text).contains(q) { hit = true } }
+            hit
+        }
+    }
+    out
+}

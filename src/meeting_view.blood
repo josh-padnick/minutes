@@ -16,13 +16,55 @@ fn meeting(s: minutes.State, k: minutes.look.Look, w: f32, mut v: ui.View<minute
         meeting_head(s, m, k, w, mut v)
         minutes.look.rule(mut v, "rule", k)
         v.row("body", ui.Box.fill()) { mut v =>
-            let side = if s.is_enlarged() { w } else { std.num.clamp(w * 0.44, 360.0, 640.0).round() }
+            let share = if s.settings.split > 0 { s.settings.split.to_f32() / 1_000.0 } else { 0.5 }
+            let side = if s.is_enlarged() { w } else { std.num.clamp(w * share, RECORDING_LEAST, w - WRITTEN_LEAST - SPLIT).round() }
             if side < w {
-                written(s, m, k, w - side - 1.0, mut v)
-                v.rect("edge", ui.Box { w: minutes.look.pt(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(k.line) }) })
+                written(s, m, k, w - side - SPLIT, mut v)
+                split(side, w, k, mut v)
             }
             player(s, m, k, side, mut v)
         }
+    }
+}
+
+/// How narrow the two halves can get, and how wide the strip between them is.
+const RECORDING_LEAST: f32 = 360.0
+const WRITTEN_LEAST: f32 = 380.0
+const SPLIT: f32 = 9.0
+
+/// The line between the notes and the recording. Drag it to give either more room; a click makes them even again.
+fn split(side: f32, room: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    v.row("split", ui.Box { w: minutes.look.pt(SPLIT), h: .Fill, justify: .Center }) { mut v =>
+        v.on_drag { ev => .Some(match ev.kind { .Start => .GrabSplit { side, room }, .Move => .SizeSplit(ev.dx), .End | .Cancel => .KeepVideo }) }
+        v.on_click(.EvenSplit)
+        v.describe_click_label("Make the notes and the recording equally wide. Drag to change")
+        let near = v.hover_within(v.scope_id())
+        v.rect("line", ui.Box { w: minutes.look.pt(if near { 3.0 } else { 1.0 }), h: .Fill, style: v.style(ui.Style { bg: .Some(if near { k.tint(k.ink, 0.3) } else { k.line }) }) })
+    }
+}
+
+/// What can be done with the open tab. It stays in place while what is under it scrolls.
+fn tools(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let useful = match s.tab { .Notes => m.has_notes(), .Outline => m.notes.chapters.len() > 0, .Transcript => m.has_words(), _ => false }
+    if !useful { return }
+    let writing = s.is_writing(m.id)
+    v.col("tools", ui.Box { pad: ui.Insets { left: 24.0, right: 24.0, top: 10.0, bottom: 6.0 } }) { mut v =>
+        v.row("bar", ui.Box { h: minutes.look.pt(46.0), gap: 8.0, align: .Center, style: v.style(ui.Style { radius: 10.0, squircle: true, bg: .Some(k.card), pad: ui.Insets.xy(7.0, 0.0) }) }) { mut v =>
+            match s.tab {
+                .Notes => {
+                    minutes.look.button(mut v, "pick", minutes.template(m.template).name, "list.bullet.rectangle", .Soft, k, .PickTemplate)
+                    minutes.look.write(mut v, "by", if writing { "Rewriting…" } else { "Written by ${m.written_by}" }, 12.0, ui.FACE_REGULAR, k.faint)
+                }
+                .Transcript => v.row("find", ui.Box { w: .Fill, max_w: 280.0 }) { mut v => minutes.look.field(mut v, "f", "Search in transcript", s.looking_for, k) { move t => .LookFor(move t) } }
+                _ => v.row("count", ui.Box { w: .Hug, pad: ui.Insets { left: 8.0 } }) { mut v => minutes.look.write(mut v, "t", if m.notes.chapters.len() == 1 { "1 chapter" } else { "${m.notes.chapters.len()} chapters" }, 12.5, ui.FACE_REGULAR, k.muted) }
+            }
+            v.space()
+            if s.tab is .Notes && !writing { minutes.look.button(mut v, "again", "Rewrite", "arrow.clockwise", .Plain, k, .WriteNotes) }
+            let copy = match s.tab { .Notes => minutes.Msg.CopyNotes, .Transcript => minutes.Msg.CopyTranscript, _ => minutes.Msg.CopyText(minutes.outline_text(m)) }
+            minutes.look.button(mut v, "copy", "Copy all", "square.on.square", .Plain, k, copy)
+        }
+        // No height of its own, so the open menu floats over the notes instead of pushing them down.
+        v.col("menu-place", ui.Box { h: minutes.look.pt(0.0) }) { mut v => if s.tab is .Notes && s.picking_template { template_menu(m, k, mut v) } }
     }
 }
 
@@ -37,9 +79,10 @@ fn written(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, m
             tab(mut v, "ask", "Ask", s.tab is .Ask, k, .Show(.Ask))
         }
         minutes.look.rule(mut v, "rule", k)
+        tools(s, m, k, mut v)
         match s.tab {
-            .Notes => notes(s, m, k, mut v)
-            .Outline => outline(s, m, k, mut v)
+            .Notes => notes(s, m, k, w, mut v)
+            .Outline => outline(s, m, k, w, mut v)
             .Transcript => transcript(s, m, k, w, mut v)
             .Insights => insights(s, m, k, w, mut v)
             .Ask => ask_one(s, m, k, mut v)
@@ -69,8 +112,6 @@ fn meeting_head(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f
                 } else {
                     minutes.look.icon_button(mut v, "trash", "Move to Trash", "trash", k, .AskDelete)
                     minutes.look.icon_button(mut v, "export", "Save as Markdown", "square.and.arrow.down", k, .Export)
-                    let spoken = s.tab is .Transcript || !m.has_notes()
-                    minutes.look.button(mut v, "copy", if spoken { "Copy transcript" } else { "Copy brief" }, "doc.on.doc", .Soft, k, if spoken { .CopyTranscript } else { .CopyNotes })
                 }
             }
         }
@@ -92,7 +133,7 @@ fn tab(mut v: ui.View<minutes.Msg>, key: str, label: str, on: bool, k: minutes.l
 
 /// A scrolling page whose text stays a comfortable width. Rows reach the edges of the column; the rest is `inset`.
 fn page(mut v: ui.View<minutes.Msg>, key: str, body: (mut ui.View<minutes.Msg>) -> ()) {
-    v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets { left: 34.0 - BLEED, right: 34.0 - BLEED, top: 24.0, bottom: 40.0 } }) { mut v =>
+    v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets { left: 34.0 - BLEED, right: 34.0 - BLEED, top: 14.0, bottom: 40.0 } }) { mut v =>
         v.col("page", ui.Box { max_w: PAGE + 2.0 * BLEED, gap: 10.0 }) { mut v => body(mut v) }
     }
 }
@@ -112,7 +153,7 @@ fn title(mut v: ui.View<minutes.Msg>, key: str, text: str, k: minutes.look.Look,
 
 /// One row about a moment in the recording. Clicking it anywhere plays from there; a button that shows up under the
 /// pointer finds it in the transcript. Without a time it is only text. `base` is the color it lies on. `clocked` shows
-/// the time at the end.
+/// a play button under the pointer.
 fn moment(m: minutes.Meeting, mut v: ui.View<minutes.Msg>, key: str, at: Option<u64>, label: str, on: bool, base: ui.Color, k: minutes.look.Look, clocked: bool, body: (mut ui.View<minutes.Msg>) -> ()) {
     let over = at is .Some(_) && v.hover_within(v.scope_id().child(key))
     let color = if on { k.accent } else { k.ink }
@@ -131,8 +172,13 @@ fn moment(m: minutes.Meeting, mut v: ui.View<minutes.Msg>, key: str, at: Option<
         body(mut v)
         if at is .Some(ms) {
             // Always there, so the keyboard reaches it and nothing moves when it shows.
-            minutes.look.icon_button(mut v, "find", "Show in transcript", "text.quote", k, .OpenAt { id: m.id.clone(), at: ms }, .None, 21.0, !over)
-            if clocked { v.row("when", ui.Box { w: .Hug, min_w: 28.0, justify: .End, pad: ui.Insets { top: 5.0 } }) { mut v => minutes.look.write(mut v, "t", minutes.clock(ms), 11.5, ui.FACE_TABULAR_MONO, if on { k.accent } else { k.muted }) } }
+            v.row("go", ui.Box { w: if clocked { minutes.look.pt(GO) } else { .Hug }, gap: 4.0, justify: .End, align: .Center }) { mut v =>
+                if clocked {
+                    let shown = v.style(ui.Style { radius: 7.0, squircle: true, border_w: 1.0, border: .Some(k.tint(k.ink, 0.2)), opacity: if over || on { 1.0 } else { 0.0 } })
+                    v.row("play", ui.Box { w: minutes.look.pt(28.0), h: minutes.look.pt(24.0), align: .Center, justify: .Center, style: shown }) { mut v => minutes.look.icon(mut v, "i", "play.fill", 9.5, if on { k.accent } else { k.ink }) }
+                }
+                minutes.look.icon_button(mut v, "find", "Show in transcript", "text.quote", k, .OpenAt { id: m.id.clone(), at: ms }, .None, 24.0, !over)
+            }
         }
     }
 }
@@ -144,26 +190,66 @@ fn reached(times: [Option<u64>], at: Option<u64>) -> Option<u64> {
     best
 }
 
-/// What the notes say, with its subject on a line of its own when it has one. Numbered from 1, or with bullets.
-fn points(m: minutes.Meeting, all: [minutes.Point], numbered: bool, at: Option<u64>, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+/// The room for the play and transcript buttons at the end of a row.
+const GO: f32 = 56.0
+
+/// What the notes say, led in by its subject in bold when it has one. Numbered from 1, or with bullets. `width` is the
+/// room for a row and `base` the color it lies on.
+fn points(m: minutes.Meeting, all: [minutes.Point], numbered: bool, at: Option<u64>, width: f32, base: ui.Color, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
     let now = reached([p.at for p in all], at)
     for i in 0..all.len() {
         let p = all[i]
-        moment(m, mut v, "p$i", p.at, p.text, p.at is .Some(_) && p.at == now, k.bg, k, true) { mut v =>
+        moment(m, mut v, "p$i", p.at, p.text, p.at is .Some(_) && p.at == now, base, k, true) { mut v =>
+            let lead = if numbered { 20.0 } else { 5.0 }
             if numbered {
-                v.row("n", ui.Box { w: minutes.look.pt(18.0) }) { mut v => minutes.look.write(mut v, "t", "${i + 1}.", 14.0, ui.FACE_REGULAR, k.muted, 21.0) }
-            } else { bullet(mut v, 14.0, k) }
-            v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                if p.label.len() > 0 { minutes.look.write(mut v, "label", p.label, 14.0, ui.FACE_SEMIBOLD, k.ink, 21.0) }
-                minutes.look.write(mut v, "t", p.text, 14.0, ui.FACE_REGULAR, k.ink, 21.0)
-            }
+                v.row("n", ui.Box { w: minutes.look.pt(lead) }) { mut v => minutes.look.write(mut v, "t", "${i + 1}.", 15.0, ui.FACE_REGULAR, k.ink, 24.0) }
+            } else { bullet(mut v, 15.0, k) }
+            v.col("text", ui.Box { w: .Fill }) { mut v => led_in(mut v, p.label, p.text, width - 2.0 * BLEED - lead - GO - 18.0, k) }
         }
     }
 }
 
+/// `label` in bold running into `text`. The toolkit wraps one style at a time, so the first line is filled by measuring
+/// and the rest wraps below it.
+fn led_in(mut v: ui.View<minutes.Msg>, label: str, text: str, width: f32, k: minutes.look.Look) {
+    let bold = ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+    let plain = ui.Font.sized(15.0, ui.FACE_REGULAR)
+    if label.len() == 0 { minutes.look.write(mut v, "t", text, 15.0, ui.FACE_REGULAR, k.ink, 24.0); return }
+    let room = width - v.measure_text("$label:", bold) - 5.0
+    let first = ""
+    for word in text.split(" ") {
+        let longer = if first.len() == 0 { word.clone() } else { "$first $word" }
+        if v.measure_text(longer, plain) > room { break }
+        first = longer
+    }
+    v.row("first", ui.Box { gap: 5.0 }) { mut v =>
+        minutes.look.write(mut v, "label", "$label:", 15.0, ui.FACE_SEMIBOLD, k.ink, 24.0)
+        if first.len() > 0 { minutes.look.write(mut v, "t", first, 15.0, ui.FACE_REGULAR, k.ink, 24.0) }
+    }
+    if first.len() < text.len() { minutes.look.write(mut v, "rest", text[first.len()..text.len()].trim(), 15.0, ui.FACE_REGULAR, k.ink, 24.0) }
+}
+
+/// A part of the brief. Under the pointer it gets a ground of its own and a button that copies it.
+fn part(mut v: ui.View<minutes.Msg>, key: str, name: str, copy: str, k: minutes.look.Look, body: (mut ui.View<minutes.Msg>, ui.Color) -> ()) {
+    let over = v.hover_within(v.scope_id().child(key))
+    let ground = if over { k.card } else { k.bg }
+    v.col(key, ui.Box { gap: 6.0, style: v.style(ui.Style { radius: 10.0, squircle: true, bg: .Some(ground), pad: ui.Insets.xy(PART, 12.0) }) }) { mut v =>
+        v.row("name", ui.Box { gap: 8.0, align: .Center, h: minutes.look.pt(26.0), pad: ui.Insets.xy(BLEED, 0.0) }) { mut v =>
+            minutes.look.write(mut v, "t", name, 16.0, ui.FACE_SEMIBOLD, k.ink)
+            v.describe_heading()
+            minutes.look.icon_button(mut v, "copy", "Copy $name", "square.on.square", k, .CopyText(copy.clone()), .None, 26.0, !over, 13.0)
+        }
+        body(mut v, ground)
+    }
+}
+
+/// The space inside the brief's frame, and inside each part.
+const FRAME: f32 = 10.0
+const PART: f32 = 8.0
+
 // Notes
 
-fn notes(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+fn notes(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.Msg>) {
     let writing = s.is_writing(m.id)
     if !m.has_notes() {
         if writing {
@@ -188,38 +274,37 @@ fn notes(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, mut v: ui.V
     let at = s.position(m.id)
     page(mut v, "notes") { mut v =>
         inset(mut v, "top", 10.0) { mut v =>
-            v.row("bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                minutes.look.button(mut v, "pick", minutes.template(m.template).name, "list.bullet.rectangle", .Soft, k, .PickTemplate)
-                minutes.look.write(mut v, "by", if writing { "Rewriting…" } else { "Written by ${m.written_by}" }, 12.0, ui.FACE_REGULAR, k.faint)
-                v.space()
-                if !writing { minutes.look.button(mut v, "again", "Rewrite", "arrow.clockwise", .Plain, k, .WriteNotes) }
-            }
-            // No height of its own, so the open menu floats over the notes instead of pushing them down.
-            v.col("menu-place", ui.Box { h: minutes.look.pt(0.0) }) { mut v => if s.picking_template { template_menu(m, k, mut v) } }
             if s.problems.get_view(m.id) is .Some(why) { minutes.look.write(mut v, "problem", why, 12.5, ui.FACE_MEDIUM, k.red, 18.0) }
-            minutes.look.write(mut v, "summary", m.notes.summary, 15.0, ui.FACE_REGULAR, k.ink, 24.0)
         }
-        // The key points come before what to do about them; everything else comes after.
-        let rest: u64 = if m.notes.sections.len() > 0 && m.notes.sections[0].title == "Key points" { 1 } else { 0 }
-        if rest > 0 {
-            title(mut v, "keys-title", "Key points", k)
-            v.col("keys", ui.Box { gap: 2.0 }) { mut v => points(m, m.notes.sections[0].points, true, at, k, mut v) }
-        }
-        if m.notes.actions.len() > 0 {
-            title(mut v, "actions-title", "Action items", k)
-            inset(mut v, "todo", 0.0) { mut v =>
-                v.col("actions", ui.Box { gap: 1.0, style: v.style(ui.Style { radius: 12.0, squircle: true, bg: .Some(k.card), border_w: 1.0, border: .Some(k.line), pad: ui.Insets.xy(6.0, 6.0) }) }) { mut v =>
+        let column = std.num.min(w - 2.0 * (34.0 - BLEED), PAGE + 2.0 * BLEED)
+        let width = column - 2.0 * (1.0 + FRAME + PART)
+        v.col("brief", ui.Box { gap: 4.0, style: v.style(ui.Style { radius: 14.0, squircle: true, border_w: 1.0, border: .Some(k.line), pad: ui.Insets { left: FRAME, right: FRAME, top: 18.0, bottom: FRAME } }) }) { mut v =>
+            v.row("highlights", ui.Box { pad: ui.Insets { left: PART + BLEED, bottom: 2.0 } }) { mut v =>
+                minutes.look.write(mut v, "t", "Highlights", 20.0, ui.FACE_SEMIBOLD, k.ink)
+                v.describe_heading()
+            }
+            part(mut v, "recap", "Recap", m.notes.summary, k) { mut v, _ground =>
+                v.row("in", ui.Box { pad: ui.Insets.xy(BLEED, 0.0) }) { mut v => minutes.look.write(mut v, "summary", m.notes.summary, 15.0, ui.FACE_REGULAR, k.ink, 26.0) }
+            }
+            // The key points come before what to do about them; everything else comes after.
+            let rest: u64 = if m.notes.sections.len() > 0 && m.notes.sections[0].title == "Key points" { 1 } else { 0 }
+            if rest > 0 {
+                let keys = m.notes.sections[0].points
+                part(mut v, "keys", "Key points", minutes.points_text(keys), k) { mut v, ground => points(m, keys, true, at, width, ground, k, mut v) }
+            }
+            if m.notes.actions.len() > 0 {
+                part(mut v, "actions", "Action items", minutes.actions_text(m.notes.actions), k) { mut v, ground =>
                     let now = reached([a.at for a in m.notes.actions], at)
-                    for i in 0..m.notes.actions.len() { action(m, m.notes.actions[i], i, now, k, mut v) }
+                    for i in 0..m.notes.actions.len() { action(m, m.notes.actions[i], i, now, ground, k, mut v) }
                 }
             }
-        }
-        for i in rest..m.notes.sections.len() {
-            title(mut v, "s$i", m.notes.sections[i].title, k)
-            v.col("s$i-points", ui.Box {}) { mut v => points(m, m.notes.sections[i].points, false, at, k, mut v) }
+            for i in rest..m.notes.sections.len() {
+                let sec = m.notes.sections[i]
+                part(mut v, "s$i", sec.title, minutes.points_text(sec.points), k) { mut v, ground => points(m, sec.points, false, at, width, ground, k, mut v) }
+            }
         }
         if m.marks.len() > 0 {
-            title(mut v, "marks-title", "Your highlights", k)
+            title(mut v, "marks-title", "Moments you marked", k)
             v.col("marks", ui.Box {}) { mut v =>
                 let now = reached([Option.Some(x.at) for x in m.marks], at)
                 for i in 0..m.marks.len() { mark(m, m.marks[i], i, now == .Some(m.marks[i].at), k, mut v) }
@@ -245,16 +330,16 @@ fn template_menu(m: minutes.Meeting, k: minutes.look.Look, mut v: ui.View<minute
 }
 
 /// The circle ticks it off; the rest of the row plays where it came up.
-fn action(m: minutes.Meeting, a: minutes.Action, i: u64, now: Option<u64>, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
-    moment(m, mut v, "a$i", a.at, a.text, a.at is .Some(_) && a.at == now, k.card, k, true) { mut v =>
-        v.row("box", ui.Box { w: minutes.look.pt(20.0), h: minutes.look.pt(21.0), align: .Center }) { mut v =>
+fn action(m: minutes.Meeting, a: minutes.Action, i: u64, now: Option<u64>, base: ui.Color, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    moment(m, mut v, "a$i", a.at, a.text, a.at is .Some(_) && a.at == now, base, k, true) { mut v =>
+        v.row("box", ui.Box { w: minutes.look.pt(20.0), h: minutes.look.pt(24.0), align: .Center }) { mut v =>
             v.on_click(.Check(i))
             v.describe_switch(a.done)
             v.describe_click_label(a.text)
             minutes.look.icon(mut v, "icon", if a.done { "checkmark.circle.fill" } else { "circle" }, 15.0, if a.done { k.accent } else { k.faint })
         }
         v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-            minutes.look.write(mut v, "t", a.text, 14.0, ui.FACE_REGULAR, if a.done { k.faint } else { k.ink }, 21.0)
+            minutes.look.write(mut v, "t", a.text, 15.0, ui.FACE_REGULAR, if a.done { k.faint } else { k.ink }, 24.0)
             if a.owner.len() > 0 { minutes.look.write(mut v, "who", a.owner, 12.0, ui.FACE_MEDIUM, if a.owner == "You" { k.me } else { k.muted }) }
         }
     }
@@ -278,7 +363,7 @@ fn quote_at(m: minutes.Meeting, at: u64) -> str {
 
 // Outline
 
-fn outline(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+fn outline(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.Msg>) {
     let all = m.notes.chapters
     if all.len() == 0 {
         let why = if !m.has_words() { "Minutes did not hear any words in this recording." } else if s.is_writing(m.id) { "It arrives with your notes." } else if m.has_notes() { "These notes came without chapters. Rewrite them to get an outline." } else { "Write the notes first, and the outline comes with them." }
@@ -301,7 +386,7 @@ fn outline(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, mut v: ui
                         minutes.look.write(mut v, "when", "${minutes.span(m.chapter_length(i))} · from ${minutes.clock(c.at)}", 12.5, ui.FACE_REGULAR, k.muted)
                     }
                 }
-                points(m, c.points, false, inside, k, mut v)
+                points(m, c.points, false, inside, std.num.min(w - 2.0 * (34.0 - BLEED), PAGE + 2.0 * BLEED), k.bg, k, mut v)
             }
         }
     }
@@ -309,60 +394,72 @@ fn outline(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, mut v: ui
 
 // Transcript
 
-/// Draws every line that is not an echo, naming the speaker when it changes, with line `now` picked out. Returns how
-/// many there were.
+/// The room at the left of the transcript, which a title above it keeps too.
+const BAR: f32 = 22.0
+
+/// Draws the conversation turn by turn: a bar in the speaker's color beside when they started, who they are, and what
+/// they said. Returns how many turns there were.
 fn lines(s: minutes.State, m: minutes.Meeting, now: Option<u64>, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) -> u64 {
-    let last: Option<u64> = .None
-    let chapter: u64 = 0
-    let shown: u64 = 0
     let finished = !(s.screen is .Live)
-    for i in 0..m.lines.len() {
-        let l = m.lines[i]
-        if l.echo { continue }
-        while finished && chapter < m.notes.chapters.len() && m.notes.chapters[chapter].at <= l.start + 1_500 {
-            v.col("ch$chapter", ui.Box { pad: ui.Insets { left: 58.0, top: if chapter == 0 { 0.0 } else { 12.0 } } }) { mut v => title(mut v, "t", m.notes.chapters[chapter].title, k, 0.0) }
-            chapter += 1
-            last = .None
-        }
-        let turn = if last is .Some(p) { !minutes.same_speaker(m.lines[p], l) } else { true }
-        if turn {
-            v.row("who$i", ui.Box { pad: ui.Insets { left: 58.0, top: if last is .None { if chapter > 0 { 6.0 } else { 0.0 } } else { 12.0 }, bottom: 1.0 } }) { mut v =>
-                minutes.look.write(mut v, "t", m.speaker(l), 12.5, ui.FACE_SEMIBOLD, k.voice(l))
+    let all = m.turns(finished, if finished { s.looking_for } else { "" })
+    for t in all {
+        if t.chapter is .Some(c) {
+            v.row("ch$c", ui.Box { pad: ui.Insets { left: BAR + 5.0, top: if c == 0 { 0.0 } else { 14.0 }, bottom: 12.0 } }) { mut v =>
+                minutes.look.write(mut v, "t", m.notes.chapters[c].title, 17.0, ui.FACE_SEMIBOLD, k.ink)
+                v.describe_heading()
             }
         }
-        line(m, l, i, turn, now == .Some(i), finished, k, mut v)
-        last = .Some(i)
-        shown += 1
+        turn(m, t, now, finished, k, mut v)
     }
-    shown
+    all.len()
 }
 
-fn line(m: minutes.Meeting, l: minutes.Line, i: u64, turn: bool, now: bool, finished: bool, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+fn turn(m: minutes.Meeting, t: minutes.Turn, now: Option<u64>, finished: bool, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let first = m.lines[t.lines[0]]
+    let on = if now is .Some(n) { t.lines.contains(n) } else { false }
+    v.row("t${t.lines[0]}", ui.Box { pad: ui.Insets { bottom: 24.0 } }) { mut v =>
+        v.row("bar", ui.Box { w: minutes.look.pt(BAR), h: .Fill }) { mut v =>
+            v.rect("b", ui.Box { w: minutes.look.pt(if on { 4.0 } else { 3.0 }), h: .Fill, style: v.style(ui.Style { radius: 1.5, bg: .Some(k.voice(first)) }) })
+        }
+        v.col("body", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { top: 1.0, bottom: 5.0 } }) { mut v =>
+                let st = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(5.0, 2.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(if finished { k.tint(k.accent, 0.14) } else { ui.Color.clear() }) })
+                // Pulled left by its own inset, so the digits line up with the words below.
+                v.row("at", ui.Box { w: .Hug, style: st }) { mut v =>
+                    if finished { v.on_click(.Seek(first.start)); v.describe_click_label("Play from ${minutes.clock(first.start)}") }
+                    let near = finished && v.hover_within(v.scope_id())
+                    minutes.look.write(mut v, "t", minutes.clock(first.start), 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, if near { k.accent } else if on { k.ink } else { k.muted })
+                }
+                v.rect("cut", ui.Box { w: minutes.look.pt(1.0), h: minutes.look.pt(13.0), style: v.style(ui.Style { bg: .Some(k.tint(k.ink, 0.18)) }) })
+                minutes.look.write(mut v, "who", m.speaker(first), 13.0, ui.FACE_SEMIBOLD, k.ink)
+            }
+            for i in t.lines { line(m, m.lines[i], i, now == .Some(i), finished, k, mut v) }
+        }
+    }
+}
+
+fn line(m: minutes.Meeting, l: minutes.Line, i: u64, now: bool, finished: bool, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
     let marked = false
     for x in m.marks { if x.text.len() == 0 && x.at >= l.start && x.at < l.end { marked = true } }
     let base = if now { k.tint(k.accent, 0.12) } else if marked { k.tint(k.them, 0.12) } else { ui.Color.clear() }
     let st = v.style(ui.Style { radius: 6.0, bg: .Some(base), hover_bg: .Some(if finished { k.tint(k.ink, 0.04) } else { base }) })
-    v.row("l$i", ui.Box { gap: 8.0, style: st }) { mut v =>
+    v.row("l$i", ui.Box { gap: 6.0, style: st }) { mut v =>
         let hover = finished && v.hover_within(v.scope_id())
-        v.row("at", ui.Box { w: minutes.look.pt(50.0), justify: .End, pad: ui.Insets { top: 5.5 } }) { mut v =>
-            if turn || hover { minutes.look.write(mut v, "t", minutes.clock(l.start), 11.5, ui.FACE_TABULAR_MONO, k.faint) }
-        }
-        v.row("text", ui.Box { w: .Fill, pad: ui.Insets { top: 1.0, bottom: 1.0 } }) { mut v =>
+        v.row("text", ui.Box { w: .Fill, pad: ui.Insets.xy(5.0, 2.0) }) { mut v =>
             if finished { v.on_click(.Seek(l.start)); v.describe_click_label("Play: ${l.text}") }
-            minutes.look.write(mut v, "t", l.text, 14.0, ui.FACE_REGULAR, k.ink, 21.0)
+            minutes.look.write(mut v, "t", l.text, 15.0, ui.FACE_REGULAR, k.ink, 24.0)
         }
-        v.row("tools", ui.Box { w: minutes.look.pt(26.0), h: minutes.look.pt(22.0) }) { mut v =>
-            if finished && (hover || marked) {
-                if marked {
-                    for x in m.marks {
-                        if x.text.len() == 0 && x.at >= l.start && x.at < l.end {
-                            minutes.look.icon_button(mut v, "mark", "Remove highlight", "bookmark.fill", k, .Unmark(x.at), .Some(k.them), 22.0)
-                            break
-                        }
+        if !finished { return }
+        v.row("tools", ui.Box { w: minutes.look.pt(26.0), h: minutes.look.pt(26.0), align: .Center }) { mut v =>
+            if marked {
+                for x in m.marks {
+                    if x.text.len() == 0 && x.at >= l.start && x.at < l.end {
+                        minutes.look.icon_button(mut v, "mark", "Remove highlight", "bookmark.fill", k, .Unmark(x.at), .Some(k.them), 22.0)
+                        break
                     }
-                } else {
-                    minutes.look.icon_button(mut v, "mark", "Highlight", "bookmark", k, .Mark(l.start), .None, 22.0)
                 }
+            } else if hover {
+                minutes.look.icon_button(mut v, "mark", "Highlight", "bookmark", k, .Mark(l.start), .None, 22.0)
             }
         }
     }
@@ -382,33 +479,47 @@ fn transcript(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32
 }
 
 fn transcript_page(s: minutes.State, m: minutes.Meeting, now: Option<u64>, k: minutes.look.Look, w: f32, mut v: ui.View<minutes.Msg>) {
-    v.scroll("lines", ui.Box { h: .Fill, pad: ui.Insets { left: 14.0, right: 28.0, top: 18.0, bottom: 40.0 } }) { mut v =>
-        v.col("page", ui.Box { max_w: PAGE + 60.0, gap: 3.0 }) { mut v =>
-            if m.people.len() == 0 {
-                v.row("them", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 58.0, bottom: 12.0 } }) { mut v =>
+    v.scroll("lines", ui.Box { h: .Fill, pad: ui.Insets { left: 28.0, right: 24.0, top: 14.0, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { max_w: PAGE + 60.0 }) { mut v =>
+            if s.is_listening(m.id) {
+                v.row("listening", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+                    ui.kit.spinner(mut v, "spin", 14.0, k.accent)
+                    minutes.look.write(mut v, "t", "Listening for different voices…", 13.0, ui.FACE_REGULAR, k.muted)
+                }
+            } else if m.people.len() == 0 && m.in_person {
+                if m.lacks_speakers() { v.row("tell", ui.Box { w: .Hug, pad: ui.Insets { bottom: 16.0 } }) { mut v => minutes.look.button(mut v, "voices", "Tell voices apart", "person.wave.2", .Soft, k, .TellVoices) } }
+            } else if m.people.len() == 0 {
+                v.row("them", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
                     minutes.look.write(mut v, "t", "The other side is", 12.5, ui.FACE_REGULAR, k.muted)
                     v.row("name", ui.Box { w: minutes.look.pt(180.0) }) { mut v =>
                         minutes.look.field(mut v, "them", "Name", if m.them == "Them" { "" } else { m.them.clone() }, k) { move t => .NameThem(move t) }
                     }
+                    if m.lacks_speakers() { minutes.look.button(mut v, "voices", "Tell voices apart", "person.wave.2", .Soft, k, .TellVoices) }
                 }
-            } else { people(m, k, w - 100.0, mut v) }
-            if lines(s, m, now, k, mut v) == 0 { minutes.look.write(mut v, "none", "No one spoke.", 14.0, ui.FACE_REGULAR, k.faint) }
+            } else { people(m, k, w - 52.0, mut v) }
+            if lines(s, m, now, k, mut v) == 0 { minutes.look.write(mut v, "none", if s.looking_for.trim().len() > 0 { "Nobody said “${s.looking_for.trim()}”." } else { "No one spoke." }, 14.0, ui.FACE_REGULAR, k.faint) }
         }
     }
 }
 
-/// Everyone else on the call, with names that can be corrected in place.
+/// Everyone else, with names that can be corrected in place. Someone known only by voice can be heard first.
 fn people(m: minutes.Meeting, k: minutes.look.Look, width: f32, mut v: ui.View<minutes.Msg>) {
-    let across = std.num.clamp((width + 14.0) / 174.0, 1.0, 3.0).to_u64()
-    let each = std.num.min((width + 14.0) / across.to_f32() - 14.0, 200.0)
-    v.col("people", ui.Box { gap: 6.0, pad: ui.Insets { left: 58.0, bottom: 12.0 } }) { mut v =>
+    let across = std.num.clamp((width + 14.0) / if m.in_person { 234.0 } else { 174.0 }, 1.0, 3.0).to_u64()
+    let each = std.num.min((width + 14.0) / across.to_f32() - 14.0, if m.in_person { 260.0 } else { 200.0 })
+    let unclaimed = true
+    for l in m.lines { if l.who is .Me { unclaimed = false; break } }
+    v.col("people", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
         let i: u64 = 0
         while i < m.people.len() {
             v.row("r$i", ui.Box { gap: 14.0 }) { mut v =>
                 for j in i..std.num.min(i + across, m.people.len()) {
                     v.row("p$j", ui.Box { w: minutes.look.pt(each), gap: 7.0, align: .Center }) { mut v =>
-                        v.rect("dot", ui.Box { w: minutes.look.pt(8.0), h: minutes.look.pt(8.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(k.person(j)) }) })
+                        if j < m.voices.len() && m.example_of(j) is .Some(at) {
+                            minutes.look.icon_button(mut v, "hear", "Hear ${m.people[j]}", "play.circle.fill", k, .Seek(at), .Some(k.person(j)), 24.0)
+                        } else { v.rect("dot", ui.Box { w: minutes.look.pt(8.0), h: minutes.look.pt(8.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(k.person(j)) }) }) }
                         minutes.look.field(mut v, "name", "Name", m.people[j], k) { move t => .NamePerson { i: j, text: move t } }
+                        v.on_key(.Enter, ui.Mods {}, .NamesDone)
+                        if m.in_person && unclaimed { minutes.look.button(mut v, "me", "Me", "", .Soft, k, .Claim(j)); v.describe_click_label("${m.people[j]} is me") }
                     }
                 }
             }
@@ -445,9 +556,9 @@ fn insights(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, 
                 for i in 0..shares.len() { legend(mut v, "l$i", shares[i].name, (shares[i].ms * 100 + all / 2) / all, shares[i].ms, shares[i].color, width / 2.0, k) }
             }
         }
-        if m.attended { title(mut v, "you", "How you talked", k, 0.0) }
+        if r.me > 0 { title(mut v, "you", "How you talked", k, 0.0) }
         let across = if width < 460.0 { [ui.GridTrack.Fr { n: 1.0 } for _ in 0..2u64] } else { [ui.GridTrack.Fr { n: 1.0 } for _ in 0..3u64] }
-        if m.attended { v.grid("stats", ui.Box { gap: 10.0, max_w: width }, across) { mut v =>
+        if r.me > 0 { v.grid("stats", ui.Box { gap: 10.0, max_w: width }, across) { mut v =>
             stat(mut v, "mono", minutes.span(r.monologue), "Longest uninterrupted stretch", k)
             stat(mut v, "wait", if r.patience >= 100 { "${r.patience / 1000}.${r.patience % 1000 / 100} sec" } else { "Instant" }, "Average wait before you reply", k)
             stat(mut v, "ask", "${r.questions}", if r.questions == 1 { "Question you asked" } else { "Questions you asked" }, k)
@@ -643,6 +754,7 @@ fn player(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mu
             }
             video_edge(high, k, mut v)
         }
+        if s.peek is .Some(ms) { peek(s, m, ms, w, k, mut v) }
         controls(s, m, at, k, mut v)
         v.row("where", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: GUTTER, right: GUTTER, top: 12.0, bottom: 6.0 } }) { mut v =>
             v.row("time", ui.Box { w: .Hug }) { mut v =>
@@ -653,8 +765,38 @@ fn player(s: minutes.State, m: minutes.Meeting, k: minutes.look.Look, w: f32, mu
             if now is .Some(i) { minutes.look.one_line(mut v, "chapter", m.notes.chapters[i].title, 12.5, ui.FACE_REGULAR, k.muted, width - 150.0) }
         }
         v.scroll("tracks", ui.Box { h: .Fill, pad: ui.Insets { left: GUTTER - KNOB / 2.0, right: GUTTER - KNOB / 2.0, bottom: 28.0 } }) { mut v =>
-            timeline(m, at, width, k, mut v)
+            timeline(m, at, s.peek, width, k, mut v)
             if m.notes.chapters.len() > 0 { chapters(m, now, width, k, mut v) }
+        }
+    }
+}
+
+/// What is at `ms`: a picture of the video, the time and the chapter. It covers the controls while the pointer is on the
+/// timeline, and takes no room of its own.
+fn peek(s: minutes.State, m: minutes.Meeting, ms: u64, w: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let seen = s.video.len() > 0
+    let wide: f32 = if seen { 284.0 } else { 168.0 }
+    let x = GUTTER + (w - 2.0 * GUTTER) * ms.to_f32() / std.num.max(m.duration, 1).to_f32()
+    let left = std.num.clamp(x - wide / 2.0, 8.0, std.num.max(w - wide - 8.0, 8.0)).round()
+    v.row("peek", ui.Box { h: minutes.look.pt(0.0) }) { mut v =>
+        v.spacer("g", minutes.look.pt(left), minutes.look.pt(1.0))
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 10.0, squircle: true, bg: .Some(if k.dark { k.card } else { k.bg }), border_w: 1.0, border: .Some(k.line), pad: ui.Insets.all(6.0), shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.22 })
+        v.row("card", ui.Box { w: minutes.look.pt(wide), h: minutes.look.pt(76.0), gap: 11.0, align: .Center, style: st }) { mut v =>
+            if seen {
+                v.stack("picture", ui.Box { w: minutes.look.pt(112.0), h: minutes.look.pt(63.0) }) { mut v =>
+                    v.rect("back", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, radius: 6.0, bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) })
+                    v.surface_styled("still", minutes.PEEK_SLOT, .Fill, .Fill, v.style(ui.Style { overlay: true, blocks_input: false, radius: 6.0 }))
+                }
+            }
+            v.col("text", ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets { left: if seen { 0.0 } else { 7.0 } } }) { mut v =>
+                let small = v.style(ui.Style { overlay: true, blocks_input: false, ..minutes.look.type_style(12.0, ui.FACE_TABULAR_MONO, k.muted) })
+                v.text("at", minutes.clock(ms), small)
+                if chapter_at(m, ms) is .Some(c) {
+                    // Two lines at most, however the chapter is called.
+                    let name = minutes.clip(m.notes.chapters[c].title, 44)
+                    v.text("chapter", name, v.style(ui.Style { overlay: true, blocks_input: false, ..minutes.look.type_style(13.0, ui.FACE_SEMIBOLD, k.ink, 18.0) }))
+                }
+            }
         }
     }
 }
@@ -691,26 +833,95 @@ fn controls(s: minutes.State, m: minutes.Meeting, at: u64, k: minutes.look.Look,
     for x in m.marks { if x.text.len() == 0 && at + 2_000 > x.at && x.at + 2_000 > at { marked = .Some(x.at) } }
     v.row("controls", ui.Box { align: .Center, pad: ui.Insets.xy(GUTTER - 6.0, 0.0) }) { mut v =>
         // Equal sides keep the play button in the middle.
-        v.row("speed", ui.Box {}) { mut v =>
-            minutes.look.button(mut v, "rate", "${minutes.rate_text(s.rate)}×", "", .Plain, k, .Rate)
-            v.describe_click_label("Playing at ${minutes.rate_text(s.rate)} times speed")
+        v.row("sound", ui.Box { gap: 2.0, align: .Center }) { mut v =>
+            speed(s, k, mut v)
+            volume(s, k, mut v)
         }
-        v.row("move", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            minutes.look.icon_button(mut v, "back", "Back 15 seconds", "gobackward.15", k, .Skip(-SKIP), .Some(k.ink), 38.0)
+        v.row("move", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            minutes.look.icon_button(mut v, "back", "Back 15 seconds", "gobackward.15", k, .Skip(-SKIP), .Some(k.ink), 42.0, false, 25.0)
             minutes.look.round_button(mut v, "play", if playing { "Pause" } else { "Play" }, if playing { "pause.fill" } else { "play.fill" }, k, .PlayPause)
-            minutes.look.icon_button(mut v, "forward", "Forward 15 seconds", "goforward.15", k, .Skip(SKIP), .Some(k.ink), 38.0)
+            minutes.look.icon_button(mut v, "forward", "Forward 15 seconds", "goforward.15", k, .Skip(SKIP), .Some(k.ink), 42.0, false, 25.0)
         }
-        v.row("more", ui.Box { justify: .End, gap: 2.0 }) { mut v =>
+        v.row("more", ui.Box { align: .Center }) { mut v =>
+            v.spacer("g", minutes.look.pt(8.0), minutes.look.pt(1.0))
+            next_speaker(m, at, k, mut v)
+            v.space()
             if marked is .Some(x) {
-                minutes.look.icon_button(mut v, "mark", "Remove highlight", "bookmark.fill", k, .Unmark(x), .Some(k.them))
+                minutes.look.icon_button(mut v, "mark", "Remove highlight", "bookmark.fill", k, .Unmark(x), .Some(k.them), 32.0, false, 16.0)
             } else {
-                minutes.look.icon_button(mut v, "mark", "Highlight this moment", "bookmark", k, .Mark(at))
+                minutes.look.icon_button(mut v, "mark", "Highlight this moment", "bookmark", k, .Mark(at), .Some(k.ink), 32.0, false, 16.0)
             }
             if s.video.len() > 0 {
                 let big = s.is_enlarged()
-                minutes.look.icon_button(mut v, "size", if big { "Shrink the video" } else { "Enlarge the video" }, if big { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, k, .Enlarge)
+                minutes.look.icon_button(mut v, "size", if big { "Shrink the video" } else { "Enlarge the video" }, if big { "arrow.down.right.and.arrow.up.left" } else { "viewfinder" }, k, .Enlarge, .Some(k.ink), 32.0, false, if big { 15.0 } else { 19.0 })
             }
         }
+    }
+}
+
+/// The speed, with a step up above it and a step down below.
+fn speed(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let last = minutes.RATES.len() - 1
+    v.col("speed", ui.Box { w: minutes.look.pt(44.0), align: .Center }) { mut v =>
+        step(mut v, "up", "Faster", "chevron.up", s.rate < minutes.RATES[last], k, .Faster)
+        minutes.look.write(mut v, "rate", "${minutes.rate_text(s.rate)}×", 13.5, ui.FACE_SEMIBOLD, k.ink)
+        v.describe_label("Playing at ${minutes.rate_text(s.rate)} times speed")
+        step(mut v, "down", "Slower", "chevron.down", s.rate > minutes.RATES[0], k, .Slower)
+    }
+}
+
+fn step(mut v: ui.View<minutes.Msg>, key: str, label: str, symbol: str, can: bool, k: minutes.look.Look, move msg: minutes.Msg) {
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(if can { 0.07 } else { 0.0 })) })
+    v.row(key, ui.Box { w: minutes.look.pt(38.0), h: minutes.look.pt(18.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        if can { v.on_click(move msg); v.describe_click_label(label) }
+        minutes.look.icon(mut v, "icon", symbol, 12.0, if can { k.ink } else { k.faint }, 2u8)
+    }
+}
+
+/// A speaker that opens its slider underneath.
+fn volume(s: minutes.State, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let at = s.settings.volume
+    let symbol = if at == 0 { "speaker.slash.fill" } else if at < 34 { "speaker.wave.1.fill" } else if at < 67 { "speaker.wave.2.fill" } else { "speaker.wave.3.fill" }
+    v.col("volume", ui.Box { w: minutes.look.pt(36.0) }) { mut v =>
+        minutes.look.icon_button(mut v, "open", "Volume, $at percent", symbol, k, .SetVolume, .Some(k.ink), 36.0, false, 17.0)
+        if !s.setting_volume { return }
+        v.col("place", ui.Box { h: minutes.look.pt(0.0) }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, radius: 10.0, squircle: true, bg: .Some(if k.dark { k.card } else { k.bg }), border_w: 1.0, border: .Some(k.line), pad: ui.Insets { left: 6.0, right: 14.0, top: 6.0, bottom: 6.0 }, shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
+            v.row("panel", ui.Box { w: minutes.look.pt(196.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+                let mute = v.style(ui.Style { overlay: true, radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(0.08)) })
+                v.row("mute", ui.Box { w: minutes.look.pt(30.0), h: minutes.look.pt(30.0), align: .Center, justify: .Center, style: mute }) { mut v =>
+                    v.on_click(.Mute)
+                    v.describe_click_label(if at == 0 { "Unmute" } else { "Mute" })
+                    minutes.look.icon(mut v, "icon", if at == 0 { "speaker.slash.fill" } else { "speaker.fill" }, 13.0, k.ink)
+                }
+                v.stack("slider", ui.Box { w: minutes.look.pt(VOLUME), h: minutes.look.pt(30.0), style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                    v.on_drag { ev => .Some(match ev.kind { .Start | .Move => .Volume((std.num.clamp((ev.x - ev.rect.x - 7.0) / (VOLUME - 14.0), 0.0, 1.0) * 100.0).round().to_u64()), .End | .Cancel => .KeepVolume }) }
+                    v.describe_label("Volume")
+                    v.describe_range(at.to_f32(), 0.0, 100.0)
+                    let full = (VOLUME - 14.0) * at.to_f32() / 100.0
+                    v.row("base", ui.Box { h: .Fill, align: .Center }) { mut v => v.rect("b", ui.Box { h: minutes.look.pt(4.0), style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(k.tint(k.ink, 0.2)) }) }) }
+                    v.row("fill", ui.Box { h: .Fill, align: .Center }) { mut v => v.rect("f", ui.Box { w: minutes.look.pt(full + 7.0), h: minutes.look.pt(4.0), style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(k.accent) }) }) }
+                    v.row("knob", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.spacer("g", minutes.look.pt(full), .Fill)
+                        v.rect("k", ui.Box { w: minutes.look.pt(14.0), h: minutes.look.pt(14.0), style: v.style(ui.Style { overlay: true, radius: 7.0, bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.3 }) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+const VOLUME: f32 = 138.0
+
+/// A person inside a forward arrow: on to whoever talks next.
+fn next_speaker(m: minutes.Meeting, at: u64, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+    let can = m.next_speaker(at) is .Some(_)
+    let ink = if can { k.ink } else { k.faint }
+    let st = v.style(ui.Style { radius: 8.0, squircle: true, bg: .Some(ui.Color.clear()), hover_bg: .Some(k.ink.with_alpha(if can { 0.07 } else { 0.0 })), pressed_bg: .Some(k.ink.with_alpha(if can { 0.14 } else { 0.0 })) })
+    v.stack("next", ui.Box { w: minutes.look.pt(38.0), h: minutes.look.pt(38.0), style: st }) { mut v =>
+        if can { v.on_click(.NextSpeaker); v.describe_click_label("Skip to the next speaker") }
+        v.row("arrow", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => minutes.look.icon(mut v, "i", "arrow.clockwise", 23.0, ink) }
+        v.row("person", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: 2.5 } }) { mut v => minutes.look.icon(mut v, "i", "person.fill", 9.5, ink) }
     }
 }
 
@@ -721,7 +932,7 @@ fn chapter_at(m: minutes.Meeting, at: u64) -> Option<u64> {
 }
 
 /// The scrubber, cut where chapters change, over a track of when each person spoke. Click or drag anywhere on it.
-fn timeline(m: minutes.Meeting, at: u64, width: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
+fn timeline(m: minutes.Meeting, at: u64, peek: Option<u64>, width: f32, k: minutes.look.Look, mut v: ui.View<minutes.Msg>) {
     if m.duration == 0 { return }
     let scale = width / m.duration.to_f32()
     let r = minutes.measure(m.lines)
@@ -739,6 +950,12 @@ fn timeline(m: minutes.Meeting, at: u64, width: f32, k: minutes.look.Look, mut v
             scrubber(m, at, scale, width, k, mut v)
             for i in 0..all.len() {
                 v.col("t$i", ui.Box { h: minutes.look.pt(TRACK), pad: ui.Insets { top: 21.0 } }) { mut v => lane(m, all[i], scale, width, k, mut v) }
+            }
+        }
+        if peek is .Some(ms) {
+            v.row("peek", ui.Box { h: .Fill, pad: ui.Insets { left: KNOB / 2.0 - 1.0, bottom: 7.0 } }) { mut v =>
+                v.spacer("g", minutes.look.pt(ms.to_f32() * scale), .Fill)
+                v.rect("l", ui.Box { w: minutes.look.pt(1.5), h: .Fill, style: v.style(ui.Style { bg: .Some(k.tint(k.ink, 0.35)) }) })
             }
         }
         v.row("line", ui.Box { h: .Fill, pad: ui.Insets { left: KNOB / 2.0 - 1.0, top: SCRUBBER / 2.0, bottom: 7.0 } }) { mut v =>
