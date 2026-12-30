@@ -235,9 +235,3 @@ final class PageFile {
         return latest.sighting
     }
 }
-
-/// Where Minutes keeps its files; the same place `home()` in `src/store.blood` returns.
-func home() -> URL {
-    if let dir = ProcessInfo.processInfo.environment["MINUTES_HOME"] { return URL(fileURLWithPath: dir) }
-    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Minutes")
-}

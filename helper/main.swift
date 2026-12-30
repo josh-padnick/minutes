@@ -8,11 +8,6 @@ import Speech
 /// language model. All product logic lives in the Blood app; see `src/`.
 let options = Options(CommandLine.arguments)
 
-func json(_ object: [String: Any]) {
-    let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
-    print(String(decoding: data, as: UTF8.self))
-}
-
 func model() -> SystemLanguageModel { SystemLanguageModel(guardrails: .permissiveContentTransformations) }
 
 /// A file from the app's resources, or from the source folder when run outside the app.
@@ -40,7 +35,7 @@ do {
         let dir = URL(fileURLWithPath: options.require("dir"))
         let events = try Events(path: dir.appendingPathComponent("events.jsonl").path)
         do {
-            let recorder = try Recorder(dir: dir, events: events, video: options["video"] == "1")
+            let recorder = try Recorder(dir: dir, events: events, video: options["video"] == "1", inPerson: options["in-person"] == "1")
             let vocabulary = (options["vocabulary"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             try await recorder.prepare(locale: options["locale"] ?? "en-US", vocabulary: vocabulary.filter { !$0.isEmpty })
             if options["me"] != nil || options["them"] != nil {
@@ -120,13 +115,22 @@ do {
     case "finalize":
         json(["ms": milliseconds(try encode(dir: URL(fileURLWithPath: options.require("dir"))))])
 
+    case "voices", "voices-ready", "voices-get":
+        // A program of its own does this: linking the code for its models here would slow every start of the helper.
+        let program = Bundle.main.executableURL!.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("minutes-voices").path
+        var arguments: [UnsafeMutablePointer<CChar>?] = ([program] + CommandLine.arguments.dropFirst()).map { strdup($0) }
+        arguments.append(nil)
+        execv(program, arguments)
+        die("The part of Minutes that tells voices apart is missing. Build Minutes again.")
+
     case "watch":
         watchCalls(events: try Events(path: options.require("events")))
 
     case "play":
         try await play(
             file: URL(fileURLWithPath: options.require("file")), control: Control(path: options.require("control")),
-            events: try Events(path: options.require("events")), from: Int(options["at"] ?? "") ?? 0, rate: Float(options["rate"] ?? "") ?? 1
+            events: try Events(path: options.require("events")), from: Int(options["at"] ?? "") ?? 0, rate: Float(options["rate"] ?? "") ?? 1,
+            volume: Float(options["volume"] ?? "") ?? 1
         )
 
     case "clip":
@@ -143,7 +147,7 @@ do {
         print(answer.content)
 
     default:
-        die("usage: minutes-helper probe|record|finalize|watch|play|clip|generate [--option value]...", code: 64)
+        die("usage: minutes-helper probe|record|finalize|voices|watch|play|clip|generate [--option value]...", code: 64)
     }
 } catch {
     die(error.localizedDescription)

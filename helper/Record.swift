@@ -1,7 +1,8 @@
 @preconcurrency import AVFoundation
 
 /// Records a meeting into `dir`: raw stereo PCM while it runs (left is the user, right is everyone else), so a
-/// crash costs nothing, then a compact `audio.m4a` when it ends.
+/// crash costs nothing, then a compact `audio.m4a` when it ends. In person the microphone hears everyone, so it is
+/// "them" on both sides.
 final class Recorder: @unchecked Sendable {
     private let dir: URL
     private let events: Events
@@ -23,10 +24,12 @@ final class Recorder: @unchecked Sendable {
     private var watchingNames: Task<Void, Never>?
     private var restoreZoom: () -> Void = {}
     private let wantsVideo: Bool
+    private let inPerson: Bool
     private var video: Video?
 
-    init(dir: URL, events: Events, video: Bool = false) throws {
-        wantsVideo = video
+    init(dir: URL, events: Events, video: Bool = false, inPerson: Bool = false) throws {
+        wantsVideo = video && !inPerson
+        self.inPerson = inPerson
         self.dir = dir
         self.events = events
         let path = dir.appendingPathComponent("audio.pcm")
@@ -37,7 +40,7 @@ final class Recorder: @unchecked Sendable {
     func prepare(locale identifier: String, vocabulary: [String]) async throws {
         let locale = try await ChannelTranscriber.locale(matching: identifier)
         try await ChannelTranscriber.installModel(for: locale) { events.send("state", ["state": "downloading"]) }
-        me = try await ChannelTranscriber(who: "me", locale: locale, vocabulary: vocabulary, events: events)
+        if !inPerson { me = try await ChannelTranscriber(who: "me", locale: locale, vocabulary: vocabulary, events: events) }
         them = try await ChannelTranscriber(who: "them", locale: locale, vocabulary: vocabulary, events: events)
     }
 
@@ -55,7 +58,7 @@ final class Recorder: @unchecked Sendable {
         me?.accept(left)
         them?.accept(right)
         written += Int64(left.count)
-        levels = (max(levels.0, loudness(left)), max(levels.1, loudness(right)))
+        levels = (inPerson ? 0 : max(levels.0, loudness(left)), max(levels.1, loudness(right)))
         levelTick += 1
         if levelTick >= 2 {
             events.send("level", [
@@ -85,7 +88,7 @@ final class Recorder: @unchecked Sendable {
                 }
             }
         }
-        let microphone = Microphone(deliver: place(mine))
+        let microphone = Microphone(deliver: place(inPerson ? theirs : mine))
         let system = SystemAudio(deliver: place(theirs))
         queue.sync { origin = now() }
 
@@ -100,15 +103,22 @@ final class Recorder: @unchecked Sendable {
             }
         }
         var heard = guest?.audioObjects() ?? []
-        do { try system.start(only: guest == nil ? nil : heard); sources += 1 } catch {
-            events.send("warn", ["code": "system_audio", "text": error.localizedDescription])
+        if !inPerson {
+            do { try system.start(only: guest == nil ? nil : heard); sources += 1 } catch {
+                events.send("warn", ["code": "system_audio", "text": error.localizedDescription])
+            }
         }
         guard sources > 0 else {
-            events.send("error", ["code": "no_audio", "text": "Neither the microphone nor system audio could be recorded."])
+            events.send("error", [
+                "code": "no_audio",
+                "text": inPerson ? "The microphone could not be recorded." : "Neither the microphone nor system audio could be recorded.",
+            ])
             return
         }
-        let look: @Sendable () -> Sighting?
-        if let guest {
+        let look: (@Sendable () -> Sighting?)?
+        if inPerson {
+            look = nil
+        } else if let guest {
             look = { guest.report.sighting }
         } else {
             let zoom = ZoomWindow(), page = PageFile()
@@ -131,7 +141,7 @@ final class Recorder: @unchecked Sendable {
             guard pausedAt == nil else { return }
             // Stay slightly behind real time so late device callbacks still land in place.
             advance(to: Int64((now() - origin - 0.3) * sampleRate))
-            if !warnedSilence, guest == nil, written > Int64(20 * sampleRate), !theirs.heardSignal, isAnythingPlaying() {
+            if !warnedSilence, !inPerson, guest == nil, written > Int64(20 * sampleRate), !theirs.heardSignal, isAnythingPlaying() {
                 warnedSilence = true
                 events.send("warn", [
                     "code": "system_silent",
@@ -140,15 +150,17 @@ final class Recorder: @unchecked Sendable {
             }
         }
         mixer.resume()
-        watchingNames = Task.detached(priority: .utility) { [self] in
-            while !Task.isCancelled {
-                if let sighting = look() {
-                    queue.sync {
-                        guard pausedAt == nil else { return }
-                        names.take(sighting, at: milliseconds(now() - origin)) { events.send($0, $1) }
+        if let look {
+            watchingNames = Task.detached(priority: .utility) { [self] in
+                while !Task.isCancelled {
+                    if let sighting = look() {
+                        queue.sync {
+                            guard pausedAt == nil else { return }
+                            names.take(sighting, at: milliseconds(now() - origin)) { events.send($0, $1) }
+                        }
                     }
+                    try? await Task.sleep(for: .milliseconds(300))
                 }
-                try? await Task.sleep(for: .milliseconds(300))
             }
         }
 
@@ -220,8 +232,8 @@ final class Recorder: @unchecked Sendable {
         while written < end {
             let count = Int(min(end - written, 1_600))
             if count < 160 { return }
-            let start = written
-            process(mine.take(from: start, count: count), theirs.take(from: start, count: count))
+            let right = theirs.take(from: written, count: count)
+            process(inPerson ? right : mine.take(from: written, count: count), right)
         }
     }
 
@@ -260,10 +272,10 @@ final class Recorder: @unchecked Sendable {
 
     // MARK: From files
 
-    /// Runs the same pipeline over two existing recordings, one per side of the call.
+    /// Runs the same pipeline over two existing recordings, one per side of the call. In person there is only `them`.
     func recordFiles(me: URL?, them: URL?, speed: Double) async throws {
-        let left = try me.map(readSamples) ?? []
         let right = try them.map(readSamples) ?? []
+        let left = try inPerson ? right : me.map(readSamples) ?? []
         events.send("state", ["state": "recording"])
         let total = max(left.count, right.count)
         var index = 0
@@ -293,12 +305,6 @@ final class Recorder: @unchecked Sendable {
         await video?.finish()
         events.send("end")
     }
-}
-
-/// Keeps dispatch sources alive for the rest of the process.
-enum Lifetime {
-    nonisolated(unsafe) private static var kept: [Any] = []
-    static func keep(_ items: [Any]) { kept.append(contentsOf: items) }
 }
 
 /// Raised once, from any thread.

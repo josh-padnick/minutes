@@ -1,6 +1,8 @@
 // Checks the audio timeline without any devices or permissions. Run by scripts/test.sh.
 import AVFoundation
 
+let options = Options([])
+
 func expect(_ condition: Bool, _ what: String, line: Int = #line) {
     if !condition { print("FAILED line \(line): \(what)"); exit(1) }
 }
@@ -138,3 +140,46 @@ do { // Which window is filmed.
     expectEqual(chosen([window(8, "Inbox", 1_400, 900, app: "Chrome")], app: "Chrome", current: 8), nil)
 }
 print("helper: call window checks passed")
+
+// MARK: Voices
+
+do { // Known voices: only a close match, only a clear one, and nobody twice.
+    func known(_ id: String, _ print: [Float]) -> Known { Known(id: id, print: print) }
+    func unit(_ degrees: Float) -> [Float] { [cos(degrees * .pi / 180), sin(degrees * .pi / 180)] }
+    expectEqual(Voice.normalized([3, 4]), [0.6, 0.8])
+    expectEqual(Voice.normalized([0, 0]), [])
+    expectEqual(Voice.match([unit(0), unit(90)], with: []), ["", ""])
+    expectEqual(Voice.match([unit(5), unit(85)], with: [known("ana", unit(0)), known("ben", [0, 7])]), ["ana", "ben"])
+    expectEqual(Voice.match([unit(75)], with: [known("ana", unit(0))]), [""])
+    expectEqual(Voice.match([unit(20), unit(5)], with: [known("ana", unit(0))]), ["", "ana"])
+    expectEqual(Voice.match([unit(10)], with: [known("ana", unit(0)), known("ben", unit(20))]), [""])
+    // Two prints of one person do not compete with each other.
+    expectEqual(Voice.match([unit(10)], with: [known("ana", unit(0)), known("ana", unit(20))]), ["ana"])
+    // Prints from another model, or none at all, match nobody.
+    expectEqual(Voice.match([unit(0), []], with: [known("ana", [1, 0, 0]), known("ben", [])]), ["", ""])
+}
+do { // Turns come out in order, joined across short pauses, and numbered as they first appear.
+    let (turns, order) = Voice.tidy([Turn(a: 5_000, b: 6_000, v: 0), Turn(a: 0, b: 1_000, v: 2), Turn(a: 1_200, b: 2_000, v: 2), Turn(a: 900, b: 1_100, v: 0), Turn(a: 3_000, b: 3_000, v: 1)])
+    expectEqual(turns, [Turn(a: 0, b: 2_000, v: 0), Turn(a: 900, b: 1_100, v: 1), Turn(a: 5_000, b: 6_000, v: 1)])
+    expectEqual(order, [2, 0])
+    expectEqual(Voice.tidy([]).turns, [])
+}
+do { // A quick reply inside someone's turn becomes its own turn; one odd look does not.
+    let mine: [Float] = [0.8, 0.2], theirs: [Float] = [0.2, 0.8]
+    expectEqual(Voice.path([mine, mine, theirs, theirs, mine], was: 0), [0, 0, 1, 1, 0])
+    expectEqual(Voice.path([mine, mine, [0.4, 0.6], mine], was: 0), [0, 0, 0, 0])
+    expectEqual(Voice.path([theirs], was: 0), [1])
+    expectEqual(Voice.path([[0.5, 0.55]], was: 0), [0])
+    let turn = Turn(a: 100, b: 2_300, v: 0), looks = Voice.looks(at: turn)
+    expectEqual(looks.count, 4)
+    expect(looks.allSatisfy { $0.lowerBound >= 100 && $0.upperBound <= 2_300 && !$0.isEmpty }, "looks stay inside their turn")
+    expectEqual(Voice.cut(turn, along: [0, 0, 1, 0]), [Turn(a: 100, b: 1_100, v: 0), Turn(a: 1_100, b: 1_600, v: 1), Turn(a: 1_600, b: 2_300, v: 0)])
+    expectEqual(Voice.looks(at: Turn(a: 0, b: 900, v: 0)), [0..<900])
+}
+do { // Turns someone else speaks over are left alone, and the user's voice is looked for where nobody else speaks.
+    expectEqual(Voice.clear([Turn(a: 0, b: 1_000, v: 0), Turn(a: 900, b: 1_400, v: 1), Turn(a: 2_000, b: 3_000, v: 0)]), [0, 1, 2])
+    expectEqual(Voice.clear([Turn(a: 0, b: 1_000, v: 0), Turn(a: 500, b: 3_000, v: 1)]), [1])
+    expectEqual(Voice.quiet(between: [Turn(a: 2_000, b: 3_000, v: 0), Turn(a: 3_500, b: 4_000, v: 1)], until: 10_000, margin: 300, shortest: 1_000), [0..<1_700, 4_300..<10_000])
+    expectEqual(Voice.quiet(between: [], until: 5_000, margin: 300, shortest: 1_000), [0..<5_000])
+}
+print("helper: voice checks passed")

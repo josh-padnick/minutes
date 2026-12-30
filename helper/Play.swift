@@ -1,26 +1,40 @@
 @preconcurrency import AVFoundation
 
-/// Plays a recording, taking `pause`, `resume`, `seek MS`, `rate X` and `stop` from the control file.
-func play(file: URL, control: Control, events: Events, from start: Int, rate: Float) async throws {
-    let player = try AVAudioPlayer(contentsOf: file)
-    player.enableRate = true
-    player.rate = rate
-    player.currentTime = Double(start) / 1_000
-    player.prepareToPlay()
+/// Plays a recording, taking `pause`, `resume`, `seek MS`, `rate X`, `volume X` and `stop` from the control file.
+func play(file: URL, control: Control, events: Events, from start: Int, rate: Float, volume: Float) async throws {
+    let item = AVPlayerItem(url: file)
+    // Keeps voices at their own pitch, and clear, at every speed.
+    item.audioTimePitchAlgorithm = .timeDomain
+    let length = try await item.asset.load(.duration).seconds
+    let player = AVPlayer(playerItem: item)
+    player.automaticallyWaitsToMinimizeStalling = false
+    player.actionAtItemEnd = .pause
+    player.volume = volume
+    player.defaultRate = rate
+    let place = { @Sendable (seconds: Double) in
+        _ = await player.seek(to: CMTime(seconds: min(max(seconds, 0), length), preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    await place(Double(start) / 1_000)
     player.play()
     let queue = DispatchQueue(label: "minutes.player")
-    let report = { @Sendable in events.send("play", ["at": milliseconds(player.currentTime), "on": player.isPlaying]) }
+    nonisolated(unsafe) var paused = false
+    let report = { @Sendable in events.send("play", ["at": milliseconds(player.currentTime().seconds), "on": !paused]) }
 
     await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         let once = Once { done.resume() }
-        nonisolated(unsafe) var paused = false
         control.start { words in
             queue.async {
+                let value = words.count > 1 ? Double(words[1]) : nil
                 switch words[0] {
                 case "pause": paused = true; player.pause()
                 case "resume": paused = false; player.play()
-                case "seek": if words.count > 1, let ms = Double(words[1]) { player.currentTime = min(ms / 1_000, player.duration) }
-                case "rate": if words.count > 1, let value = Float(words[1]) { player.rate = value }
+                case "seek": if let value { Task { await place(value / 1_000); queue.async { report() } } }
+                case "rate":
+                    guard let value else { break }
+                    player.defaultRate = Float(value)
+                    // Setting the rate of a paused player would start it.
+                    if !paused { player.rate = Float(value) }
+                case "volume": if let value { player.volume = Float(value) }
                 case "stop": once.run()
                 default: break
                 }
@@ -30,13 +44,14 @@ func play(file: URL, control: Control, events: Events, from start: Int, rate: Fl
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(100))
         timer.setEventHandler {
-            if !player.isPlaying && !paused { once.run(); return }
-            if player.isPlaying { report() }
+            if paused { return }
+            if player.currentTime().seconds >= length - 0.05 || item.status == .failed { once.run(); return }
+            report()
         }
         timer.resume()
         Lifetime.keep([timer, whenParentExits { once.run() }])
     }
-    player.stop()
+    player.pause()
     events.send("end")
 }
 

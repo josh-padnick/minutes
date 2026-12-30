@@ -104,3 +104,26 @@ func whenParentExits(_ action: @escaping @Sendable () -> Void) -> DispatchSource
     timer.resume()
     return timer
 }
+
+func json(_ object: [String: Any]) {
+    let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    print(String(decoding: data, as: UTF8.self))
+}
+
+/// Where Minutes keeps its files; the same place `home()` in `src/store.blood` returns.
+func home() -> URL {
+    if let dir = ProcessInfo.processInfo.environment["MINUTES_HOME"] { return URL(fileURLWithPath: dir) }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Minutes")
+}
+
+func milliseconds(_ seconds: Double) -> Int { max(0, Int((seconds * 1_000).rounded())) }
+
+func problem(_ text: String) -> NSError {
+    NSError(domain: "Minutes", code: 10, userInfo: [NSLocalizedDescriptionKey: text])
+}
+
+/// Keeps dispatch sources alive for the rest of the process.
+enum Lifetime {
+    nonisolated(unsafe) private static var kept: [Any] = []
+    static func keep(_ items: [Any]) { kept.append(contentsOf: items) }
+}

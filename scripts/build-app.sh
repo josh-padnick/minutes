@@ -12,6 +12,7 @@ new=build/new/Minutes.app
 
 mkdir -p build
 swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -o build/minutes-helper helper/*.swift
+helper/voices/build.sh
 blood build minutes.main -o build/minutes
 if [ ! -f build/Minutes.icns ] || [ resources/icon.swift -nt build/Minutes.icns ]; then
   swift resources/icon.swift build/Minutes.iconset
@@ -27,7 +28,12 @@ if commit=$(git rev-parse HEAD 2>/dev/null); then
 fi
 cp build/Minutes.icns "$new/Contents/Resources/"
 cp -R resources/extension "$new/Contents/Resources/"
-cp build/minutes build/minutes-helper "$new/Contents/MacOS/"
+# FluidAudio is part of minutes-voices, and what it is made of asks to be named.
+mkdir -p "$new/Contents/Resources/Licenses"
+for name in LICENSE ThirdPartyLicenses/fastcluster-LICENSE.md ThirdPartyLicenses/vbx-LICENSE.md; do
+  cp "build/voices/FluidAudio/$name" "$new/Contents/Resources/Licenses/FluidAudio-$(basename "$name")"
+done
+cp build/minutes build/minutes-helper build/minutes-voices "$new/Contents/MacOS/"
 identity="${MINUTES_SIGN_IDENTITY:-}"
 if [ -z "$identity" ]; then
   identity="Minutes Local Signing"
@@ -35,6 +41,7 @@ if [ -z "$identity" ]; then
 fi
 # The helper carries the app's own identifier: macOS tells anyone else that notifications were never allowed.
 codesign --force --sign "$identity" --identifier com.joshpadnick.minutes "$new/Contents/MacOS/minutes-helper"
+codesign --force --sign "$identity" "$new/Contents/MacOS/minutes-voices"
 codesign --force --sign "$identity" "$new"
 codesign --verify --strict "$new"
 # Only a finished app takes the old one's place. Replacing the app under a recording would cost its last steps.

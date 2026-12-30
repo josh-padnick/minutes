@@ -85,9 +85,3 @@ final class ChannelTranscriber: @unchecked Sendable {
         await results.value
     }
 }
-
-func milliseconds(_ seconds: Double) -> Int { max(0, Int((seconds * 1_000).rounded())) }
-
-func problem(_ text: String) -> NSError {
-    NSError(domain: "Minutes", code: 10, userInfo: [NSLocalizedDescriptionKey: text])
-}
