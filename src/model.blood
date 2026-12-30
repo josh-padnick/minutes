@@ -22,9 +22,10 @@ pub struct Line {
 @derive(Eq, Show, std.Json)
 pub struct Mark { pub at: u64, pub text: str = "" }
 
-/// One bullet of the written notes, with the moment it refers to.
+/// One bullet of the written notes, with the moment it refers to. `label` names its subject in a few words, and is
+/// empty for a plain bullet.
 @derive(Eq, Show, std.Json)
-pub struct Point { pub text: str, pub at: Option<u64> = .None }
+pub struct Point { pub text: str, pub at: Option<u64> = .None, pub label: str = "" }
 
 @derive(Eq, Show, std.Json)
 pub struct Section { pub title: str, pub points: Vec<Point> = [] }
@@ -32,8 +33,16 @@ pub struct Section { pub title: str, pub points: Vec<Point> = [] }
 @derive(Eq, Show, std.Json)
 pub struct Action { pub owner: str, pub text: str, pub at: Option<u64> = .None, pub done: bool = false }
 
+/// A stretch of the meeting on one topic, up to the start of the next, and what was said in it.
 @derive(Eq, Show, std.Json)
-pub struct Chapter { pub at: u64, pub title: str }
+pub struct Chapter { pub at: u64, pub title: str, pub points: Vec<Point> = [] }
+
+/// How long chapter `i` lasts.
+pub fn Meeting.chapter_length(m: Meeting, i: u64) -> u64 {
+    let all = m.notes.chapters
+    let end = if i + 1 < all.len() { all[i + 1].at } else { m.duration }
+    if end > all[i].at { end - all[i].at } else { 0 }
+}
 
 /// The notes a model wrote.
 @derive(Eq, Show, std.Json)

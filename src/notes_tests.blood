@@ -102,3 +102,20 @@ test "search ranks titles over transcript and needs every word" {
     assert search(all, "zebra", true).len() == 0
     assert search(all, "what did we say about the budget", false)[0].meeting == 1
 }
+
+test "key points keep their labels and chapters their bullets" {
+    let n = parse_notes("# Review\n## Summary\nFine.\n## Key points\n- **Launch date:** Moved to May [1:05]\n- **Price**: $$25 a seat [2:10]\n- Note: a plain colon [2:20]\n- **Bold** in passing\n## Chapters\n### [0:00] Hellos\n- Ana joined late [0:12]\n### Pricing [2:00]\n- You offered a discount [2:15]\n- None\n")
+    let key = n.sections[0].points
+    assert key[0] == Point { text: "Moved to May", at: .Some(65_000), label: "Launch date" }
+    assert key[1].label == "Price" && key[1].text == "$$25 a seat"
+    assert key[2].label == "" && key[2].text == "Note: a plain colon"
+    assert key[3].label == "" && key[3].text == "Bold in passing"
+    assert [(c.at, c.title.clone(), c.points.len()) for c in n.chapters] == [(0, "Hellos", 1), (120_000, "Pricing", 1)]
+    assert n.chapters[1].points[0] == Point { text: "You offered a discount", at: .Some(135_000) }
+
+    let m = Meeting { id: "m", title: "Review", started: 0, duration: 300_000, notes: n }
+    assert m.chapter_length(0) == 120_000 && m.chapter_length(1) == 180_000
+    // What is shared reads back the same.
+    let again = parse_notes(notes_markdown(m, "Today"))
+    assert again.sections[0].points[0] == m.notes.sections[0].points[0] && again.chapters == m.notes.chapters
+}

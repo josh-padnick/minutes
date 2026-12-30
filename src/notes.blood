@@ -80,11 +80,39 @@ priv fn split_owner(s: str) -> (str, str) {
     (plain(s[0..i]), s[i + 1..s.len()].trim())
 }
 
+/// `**Launch date:** moved to May` as a label and the rest. Only a bold lead-in counts, so ordinary colons stay put.
+priv fn split_label(s: str) -> (str, str) {
+    if !s.starts_with("**") { return ("", s.clone()) }
+    let close = s.find_from("**", 2) catch { NotFound {} => return ("", s.clone()) }
+    let label = plain(s[2..close])
+    let rest = s[close + 2..s.len()].trim()
+    if rest.starts_with(":") { rest = rest[1..rest.len()].trim() } else if label.ends_with(":") { label = label[0..label.len() - 1].trim() } else { return ("", s.clone()) }
+    if label.len() == 0 || rest.len() == 0 { return ("", s.clone()) }
+    (label, rest)
+}
+
+/// `[12:34] Pricing` or `Pricing [12:34]` as a chapter.
+priv fn chapter(s: str) -> Option<Chapter> {
+    let text = plain(s)
+    let close = text.find("]") ?? 0
+    if text.starts_with("[") && close > 1 {
+        let .Some(at) = first_clock(text[1..close]) else { return .None }
+        let title = text[close + 1..text.len()].trim()
+        if title.starts_with("- ") { title = title[2..title.len()].trim() }
+        return .Some(Chapter { at, title })
+    }
+    let (title, at) = split_time(text)
+    let .Some(ms) = at else { return .None }
+    .Some(Chapter { at: ms, title })
+}
+
 priv enum Part { Preamble, Summary, Actions, Chapters, Section(u64) }
 
 pub fn parse_notes(md: str) -> Notes {
     let notes = Notes {}
     let part = Part.Preamble
+    // Chapters written as headings have bullets of their own; written as bullets, they have none.
+    let nested = false
     for raw in md.lines() {
         let line = raw.trim()
         if line.len() == 0 || line.starts_with("```") || line == "---" { continue }
@@ -94,6 +122,10 @@ pub fn parse_notes(md: str) -> Notes {
             let title = plain(line[level..line.len()])
             if level == 1 && notes.title.len() == 0 {
                 notes.title = if title.starts_with("Title:") { title[6..title.len()].trim() } else { title }
+                continue
+            }
+            if level > 2 && part is .Chapters {
+                if chapter(line[level..line.len()]) is .Some(c) { notes.chapters.push(c.clone()); nested = true }
                 continue
             }
             let name = std.text.lower(title)
@@ -124,23 +156,18 @@ pub fn parse_notes(md: str) -> Notes {
                 notes.actions.push(Action { owner, text: task, at })
             }
             .Chapters => {
-                let text = plain(body)
-                let close = text.find("]") ?? 0
-                if text.starts_with("[") && close > 1 {
-                    if first_clock(text[1..close]) is .Some(at) {
-                        let title = text[close + 1..text.len()].trim()
-                        if title.starts_with("- ") { title = title[2..title.len()].trim() }
-                        notes.chapters.push(Chapter { at, title })
-                    }
-                } else {
-                    let (title, at) = split_time(text)
-                    if at is .Some(ms) { notes.chapters.push(Chapter { at: ms, title }) }
-                }
+                if nested {
+                    if is_nothing(body) { continue }
+                    let (text, at) = split_time(plain(body))
+                    let last = notes.chapters.len() - 1
+                    notes.chapters[last].points.push(Point { text, at })
+                } else if chapter(body) is .Some(c) { notes.chapters.push(c.clone()) }
             }
             .Section(i) => {
                 if is_nothing(body) { continue }
-                let (text, at) = split_time(plain(body))
-                notes.sections[i].points.push(Point { text, at })
+                let (label, rest) = split_label(body)
+                let (text, at) = split_time(plain(rest))
+                notes.sections[i].points.push(Point { text, at, label })
             }
         }
     }
@@ -172,8 +199,15 @@ pub fn notes_markdown(m: Meeting, date: str) -> str {
     for s in m.notes.sections {
         out.push("\n## ${s.title}\n\n")
         for p in s.points {
-            out.push("- ")
+            out.push(if p.label.len() > 0 { "- **${p.label}:** " } else { "- " })
             push_point(mut out, p.text, p.at)
+        }
+    }
+    if m.notes.chapters.len() > 1 {
+        out.push("\n## Chapters\n")
+        for c in m.notes.chapters {
+            out.push("\n### [${clock(c.at)}] ${c.title}\n\n")
+            for p in c.points { out.push("- "); push_point(mut out, p.text, p.at) }
         }
     }
     let wrote = false
